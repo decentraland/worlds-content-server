@@ -4,6 +4,8 @@ import SQL from 'sql-template-strings'
 import { withRetry } from '../logic/utils'
 
 const DEFAULT_STATS_TIMEOUT_MS = 3000
+// Account holdings change on-chain events, not per request, so a short reuse window is safe.
+const DEFAULT_STATS_CACHE_TTL_MS = 30_000
 
 export async function createWalletStatsComponent(
   components: Pick<AppComponents, 'config' | 'database' | 'logs' | 'fetch'>
@@ -11,13 +13,14 @@ export async function createWalletStatsComponent(
   const logger = components.logs.getLogger('wallet-stats')
   const url = await components.config.getString('DCL_NAME_STATS_URL')
   const timeoutMs = (await components.config.getNumber('DCL_NAME_STATS_TIMEOUT_MS')) ?? DEFAULT_STATS_TIMEOUT_MS
+  const cacheTtlMs = (await components.config.getNumber('DCL_NAME_STATS_CACHE_TTL_MS')) ?? DEFAULT_STATS_CACHE_TTL_MS
   if (url) {
     logger.info(`Using DCL wallet stats from ${url}.`)
   } else {
     logger.info('No DCL wallet stats url provided.')
   }
 
-  async function fetchAccountHoldings(wallet: string) {
+  async function requestAccountHoldings(wallet: string) {
     if (!url) {
       return {
         owner: wallet,
@@ -50,6 +53,35 @@ export async function createWalletStatsComponent(
         logger
       }
     )
+  }
+
+  // Only the remote holdings are reused: stored sizes and blocked status always come from the database.
+  // Concurrent callers share one in-flight request, and failures are never cached.
+  const holdingsCache = new Map<string, { expiresAt: number; value: Promise<any> }>()
+
+  function fetchAccountHoldings(wallet: string) {
+    if (!url || cacheTtlMs <= 0) {
+      return requestAccountHoldings(wallet)
+    }
+
+    const key = wallet.toLowerCase()
+    const now = Date.now()
+    const cached = holdingsCache.get(key)
+    if (cached && cached.expiresAt > now) {
+      return cached.value
+    }
+
+    // Drop expired entries so the cache cannot grow with every wallet ever seen.
+    for (const [cachedKey, entry] of holdingsCache) {
+      if (entry.expiresAt <= now) holdingsCache.delete(cachedKey)
+    }
+
+    const entry = { expiresAt: now + cacheTtlMs, value: requestAccountHoldings(wallet) }
+    holdingsCache.set(key, entry)
+    entry.value.catch(() => {
+      if (holdingsCache.get(key) === entry) holdingsCache.delete(key)
+    })
+    return entry.value
   }
 
   // The deployed size of each world the wallet owns, in one query rather than one per world.

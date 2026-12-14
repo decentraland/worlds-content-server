@@ -29,6 +29,7 @@ import { migration as migration_0028 } from './0028_partial_upload_progress'
 import { migration as migration_0029 } from './0029_pending_scene_batches'
 import { migration as migration_0030 } from './0030_add_world_scenes_content_hashes_index'
 import { migration as migration_0031 } from './0031_add_world_scenes_entity_id_index'
+import { migration as migration_0032 } from './0032_add_worlds_thumbnail_hash_index'
 
 export const allMigrations: Migration[] = [
   migration_0001,
@@ -60,5 +61,6 @@ export const allMigrations: Migration[] = [
   migration_0028,
   migration_0029,
   migration_0030,
-  migration_0031
+  migration_0031,
+  migration_0032
 ]
