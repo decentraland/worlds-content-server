@@ -87,12 +87,13 @@ test('when looking up which stored content is published', ({ components }) => {
     })
   })
 
-  describe('and a large batch matches only part of a scene', () => {
+  describe('and a large batch includes a hash shared by two scenes', () => {
     let requested: string[]
     let keys: Set<string>
 
     beforeEach(async () => {
       requested = Array.from({ length: 1600 }, (_, index) => `asset-${index}`)
+      requested.push(undeployed.content![0].hash)
       const content = [...requested, 'unrequested'].map((hash) => ({ file: hash, hash }))
       await components.database.query(SQL`
         UPDATE world_scenes SET entity = jsonb_set(entity, '{content}', ${JSON.stringify(content)}::jsonb)
@@ -102,7 +103,9 @@ test('when looking up which stored content is published', ({ components }) => {
         requested[0],
         unreferencedHash,
         pendingOnly.id,
-        `${published.id}.auth`
+        `${published.id}.auth`,
+        `${published.id}.auth.auth`,
+        `${pendingOnly.id}.auth`
       ])
     })
 
@@ -111,7 +114,7 @@ test('when looking up which stored content is published', ({ components }) => {
     })
   })
 
-  describe('and the planner cannot scan world_scenes sequentially', () => {
+  describe('and the planner uses indexed nested loops', () => {
     let client: PoolClient
     let plan: string
 
@@ -119,6 +122,22 @@ test('when looking up which stored content is published', ({ components }) => {
       client = await components.database.getPool().connect()
       await client.query('BEGIN')
       await client.query('SET LOCAL enable_seqscan = off')
+      // On a two-scene fixture a hash join can be cheaper than probing the entity ID index.
+      await client.query('SET LOCAL enable_hashjoin = off')
+      await client.query('SET LOCAL enable_mergejoin = off')
+      const sharedHash = makeid(50)
+      const otherHash = makeid(50)
+      await client.query(
+        "UPDATE world_scenes SET entity = jsonb_set(entity, '{content}', $1::jsonb) WHERE entity_id IN ($2, $3)",
+        [
+          JSON.stringify([
+            { file: 'shared', hash: sharedHash },
+            { file: 'other', hash: otherHash }
+          ]),
+          published.id,
+          undeployed.id
+        ]
+      )
       const explaining: Pick<AppComponents['database'], 'query'> = {
         query: (async (statement: SQLStatement) => {
           const result = await client.query({
@@ -130,9 +149,11 @@ test('when looking up which stored content is published', ({ components }) => {
         }) as AppComponents['database']['query']
       }
       await getPublishedContentKeys(explaining as AppComponents['database'], [
-        published.content![0].hash,
-        undeployed.content![0].hash,
-        unreferencedHash
+        sharedHash,
+        otherHash,
+        unreferencedHash,
+        published.id,
+        `${undeployed.id}.auth`
       ])
     })
 
@@ -142,7 +163,11 @@ test('when looking up which stored content is published', ({ components }) => {
     })
 
     it('should scan the content hashes index once for the entire batch', () => {
-      expect(plan).toMatch(/world_scenes_content_hashes_idx .*loops=1\)/)
+      expect(plan).toMatch(/world_scenes_content_hashes_idx .*rows=2(?:[.]0+)? loops=1\)/)
+    })
+
+    it('should use the entity ID index for entity and auth keys', () => {
+      expect(plan).toMatch(/world_scenes_entity_id_idx .*\n\s+Index Cond: .*entity_id/)
     })
   })
 })

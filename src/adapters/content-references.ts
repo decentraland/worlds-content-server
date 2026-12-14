@@ -20,20 +20,21 @@ export async function getPublishedContentKeys(
   database: AppComponents['database'],
   candidates: string[]
 ): Promise<Set<string>> {
-  if (candidates.length === 0) return new Set()
-
   // Match scenes once per batch using the GIN-indexed expression. Per-hash lookups can
   // repeatedly decompress the same large scene. Intersect the matches with the requested keys.
   const result = await database.query<{ hash: string }>(SQL`
-    WITH candidates AS (SELECT unnest(${candidates}::text[]) AS hash), refs AS (
+    WITH candidates AS (SELECT unnest(${candidates}::text[]) AS hash), content AS (
       SELECT jsonb_array_elements_text(jsonb_path_query_array(entity, '$.content[*].hash')) AS hash
       FROM world_scenes
       WHERE jsonb_path_query_array(entity, '$.content[*].hash') ?| ARRAY(SELECT hash FROM candidates)
-      UNION ALL SELECT entity_id FROM world_scenes WHERE entity IS NOT NULL
-      UNION ALL SELECT entity_id || '.auth' FROM world_scenes WHERE entity IS NOT NULL
-      UNION ALL SELECT thumbnail_hash FROM worlds WHERE thumbnail_hash IS NOT NULL
     )
-    SELECT DISTINCT hash FROM refs JOIN candidates USING (hash)`)
+    SELECT hash FROM content JOIN candidates USING (hash)
+    UNION
+    SELECT c.hash FROM candidates c
+    JOIN world_scenes ws ON ws.entity_id = regexp_replace(c.hash, '[.]auth$', '')
+    WHERE ws.entity IS NOT NULL
+    UNION
+    SELECT c.hash FROM candidates c JOIN worlds w ON w.thumbnail_hash = c.hash`)
   return new Set(result.rows.map((row) => row.hash))
 }
 
