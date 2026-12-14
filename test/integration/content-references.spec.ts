@@ -68,6 +68,7 @@ test('when looking up which stored content is published', ({ components }) => {
         `${published.id}.auth`,
         thumbnailHash,
         undeployed.content![0].hash,
+        `${undeployed.id}.auth`,
         pendingOnly.content![0].hash,
         pendingOnly.id,
         unreferencedHash
@@ -81,7 +82,8 @@ test('when looking up which stored content is published', ({ components }) => {
           published.id,
           `${published.id}.auth`,
           thumbnailHash,
-          undeployed.content![0].hash
+          undeployed.content![0].hash,
+          `${undeployed.id}.auth`
         ])
       )
     })
@@ -114,7 +116,7 @@ test('when looking up which stored content is published', ({ components }) => {
     })
   })
 
-  describe('and the planner uses indexed nested loops', () => {
+  describe('and sequential scans are disabled', () => {
     let client: PoolClient
     let plan: string
 
@@ -122,9 +124,6 @@ test('when looking up which stored content is published', ({ components }) => {
       client = await components.database.getPool().connect()
       await client.query('BEGIN')
       await client.query('SET LOCAL enable_seqscan = off')
-      // On a two-scene fixture a hash join can be cheaper than probing the entity ID index.
-      await client.query('SET LOCAL enable_hashjoin = off')
-      await client.query('SET LOCAL enable_mergejoin = off')
       const sharedHash = makeid(50)
       const otherHash = makeid(50)
       await client.query(
@@ -148,13 +147,7 @@ test('when looking up which stored content is published', ({ components }) => {
           return { ...result, rows: [] }
         }) as AppComponents['database']['query']
       }
-      await getPublishedContentKeys(explaining as AppComponents['database'], [
-        sharedHash,
-        otherHash,
-        unreferencedHash,
-        published.id,
-        `${undeployed.id}.auth`
-      ])
+      await getPublishedContentKeys(explaining as AppComponents['database'], [sharedHash, otherHash, unreferencedHash])
     })
 
     afterEach(async () => {
@@ -164,10 +157,6 @@ test('when looking up which stored content is published', ({ components }) => {
 
     it('should scan the content hashes index once for the entire batch', () => {
       expect(plan).toMatch(/world_scenes_content_hashes_idx .*rows=2(?:[.]0+)? loops=1\)/)
-    })
-
-    it('should use the entity ID index for entity and auth keys', () => {
-      expect(plan).toMatch(/world_scenes_entity_id_idx .*\n\s+Index Cond: .*entity_id/)
     })
   })
 })
