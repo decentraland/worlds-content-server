@@ -20,18 +20,20 @@ export async function getPublishedContentKeys(
   database: AppComponents['database'],
   candidates: string[]
 ): Promise<Set<string>> {
-  // Looks each candidate up through world_scenes_content_hashes_idx; the expression must match the index's.
+  if (candidates.length === 0) return new Set()
+
+  // Match scenes once per batch using the GIN-indexed expression. Per-hash lookups can
+  // repeatedly decompress the same large scene. Intersect the matches with the requested keys.
   const result = await database.query<{ hash: string }>(SQL`
-    SELECT c.hash FROM unnest(${candidates}::text[]) AS c(hash)
-    WHERE EXISTS (
-        SELECT 1 FROM world_scenes ws
-        WHERE jsonb_path_query_array(ws.entity, '$.content[*].hash') @> jsonb_build_array(c.hash)
-      )
-      OR EXISTS (
-        SELECT 1 FROM world_scenes ws
-        WHERE ws.entity IS NOT NULL AND ws.entity_id IN (c.hash, regexp_replace(c.hash, '\\.auth$', ''))
-      )
-      OR EXISTS (SELECT 1 FROM worlds w WHERE w.thumbnail_hash = c.hash)`)
+    WITH candidates AS (SELECT unnest(${candidates}::text[]) AS hash), refs AS (
+      SELECT jsonb_array_elements_text(jsonb_path_query_array(entity, '$.content[*].hash')) AS hash
+      FROM world_scenes
+      WHERE jsonb_path_query_array(entity, '$.content[*].hash') ?| ARRAY(SELECT hash FROM candidates)
+      UNION ALL SELECT entity_id FROM world_scenes WHERE entity IS NOT NULL
+      UNION ALL SELECT entity_id || '.auth' FROM world_scenes WHERE entity IS NOT NULL
+      UNION ALL SELECT thumbnail_hash FROM worlds WHERE thumbnail_hash IS NOT NULL
+    )
+    SELECT DISTINCT hash FROM refs JOIN candidates USING (hash)`)
   return new Set(result.rows.map((row) => row.hash))
 }
 

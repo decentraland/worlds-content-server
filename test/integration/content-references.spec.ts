@@ -87,6 +87,30 @@ test('when looking up which stored content is published', ({ components }) => {
     })
   })
 
+  describe('and a large batch matches only part of a scene', () => {
+    let requested: string[]
+    let keys: Set<string>
+
+    beforeEach(async () => {
+      requested = Array.from({ length: 1600 }, (_, index) => `asset-${index}`)
+      const content = [...requested, 'unrequested'].map((hash) => ({ file: hash, hash }))
+      await components.database.query(SQL`
+        UPDATE world_scenes SET entity = jsonb_set(entity, '{content}', ${JSON.stringify(content)}::jsonb)
+        WHERE entity_id = ${published.id}`)
+      keys = await getPublishedContentKeys(components.database, [
+        ...requested,
+        requested[0],
+        unreferencedHash,
+        pendingOnly.id,
+        `${published.id}.auth`
+      ])
+    })
+
+    it('should return only the requested published keys, including the auth file', () => {
+      expect(keys).toEqual(new Set([...requested, `${published.id}.auth`]))
+    })
+  })
+
   describe('and the planner cannot scan world_scenes sequentially', () => {
     let client: PoolClient
     let plan: string
@@ -97,12 +121,19 @@ test('when looking up which stored content is published', ({ components }) => {
       await client.query('SET LOCAL enable_seqscan = off')
       const explaining: Pick<AppComponents['database'], 'query'> = {
         query: (async (statement: SQLStatement) => {
-          const result = await client.query({ text: `EXPLAIN ${statement.text}`, values: statement.values })
+          const result = await client.query({
+            text: `EXPLAIN (ANALYZE, TIMING OFF) ${statement.text}`,
+            values: statement.values
+          })
           plan = result.rows.map((row) => row['QUERY PLAN']).join('\n')
           return { ...result, rows: [] }
         }) as AppComponents['database']['query']
       }
-      await getPublishedContentKeys(explaining as AppComponents['database'], [published.content![0].hash])
+      await getPublishedContentKeys(explaining as AppComponents['database'], [
+        published.content![0].hash,
+        undeployed.content![0].hash,
+        unreferencedHash
+      ])
     })
 
     afterEach(async () => {
@@ -110,8 +141,8 @@ test('when looking up which stored content is published', ({ components }) => {
       client.release()
     })
 
-    it('should look content hashes up through the content hashes index', () => {
-      expect(plan).toContain('world_scenes_content_hashes_idx')
+    it('should scan the content hashes index once for the entire batch', () => {
+      expect(plan).toMatch(/world_scenes_content_hashes_idx .*loops=1\)/)
     })
   })
 })
