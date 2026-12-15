@@ -45,16 +45,66 @@ describe('Name Ownership', () => {
         }),
         logs,
         ethereumProvider: createHttpProviderMock([
-          [
-            { jsonrpc: '2.0', id: 1, result: '0x0000000000000000000000005de9e77627c79ff6ec787295e4191aeeeea4acab' },
-            { jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'execution reverted' } }
-          ]
+          [{ jsonrpc: '2.0', id: 1, result: '0x0000000000000000000000005de9e77627c79ff6ec787295e4191aeeeea4acab' }]
         ]),
         marketplaceSubGraph: createMockNameSubGraph()
       })
       const map = await nameOwnership.findOwners(['my-super-name.eth', 'my-super-name.dcl.eth'])
       expect(map.get('my-super-name.eth')).toBeUndefined()
       expect(map.get('my-super-name.dcl.eth')).toBe('0x5de9e77627c79ff6ec787295e4191aeeeea4acab')
+    })
+
+    describe('when ENS normalization changes a mixed-case Unicode label', () => {
+      let resolver: Awaited<ReturnType<typeof createNameOwnership>>
+      let name: string
+
+      beforeEach(async () => {
+        name = 'Cafe\u0301.ETH'
+        resolver = await createNameOwnership({
+          config: createConfigComponent({
+            ETH_NETWORK: 'mainnet',
+            ALLOW_ENS_DOMAINS: 'true',
+            NAME_VALIDATOR: 'ON_CHAIN_DCL_NAME_CHECKER'
+          }),
+          logs,
+          ethereumProvider: createHttpProviderMock([
+            [{ result: '0x0000000000000000000000004cb6118ec2949ad2a06293268072659f4267a012' }]
+          ]),
+          marketplaceSubGraph: createMockNameSubGraph()
+        })
+      })
+
+      it('should preserve the lookup key on fresh and cached reads', async () => {
+        expect((await resolver.findOwners([name])).get(name)).toBe('0x4cb6118ec2949ad2a06293268072659f4267a012')
+        expect((await resolver.findOwners([name])).get(name)).toBe('0x4cb6118ec2949ad2a06293268072659f4267a012')
+      })
+    })
+
+    describe.each(['name.eth', 'name.dcl.eth'])('when the provider fails to resolve %s', (name) => {
+      let resolver: Awaited<ReturnType<typeof createNameOwnership>>
+
+      beforeEach(async () => {
+        resolver = await createNameOwnership({
+          config: createConfigComponent({
+            ETH_NETWORK: 'mainnet',
+            ALLOW_ENS_DOMAINS: 'true',
+            NAME_VALIDATOR: 'ON_CHAIN_DCL_NAME_CHECKER'
+          }),
+          logs,
+          ethereumProvider: createHttpProviderMock([
+            [{ error: { code: -32005, message: 'Request limit exceeded' } }],
+            [],
+            [{ result: '0x' }]
+          ]),
+          marketplaceSubGraph: createMockNameSubGraph()
+        })
+      })
+
+      it('should reject RPC errors, incomplete batches and malformed results without caching them', async () => {
+        await expect(resolver.findOwners([name])).rejects.toThrow('Owner lookup RPC error')
+        await expect(resolver.findOwners([name])).rejects.toThrow('Incomplete owner lookup RPC batch')
+        await expect(resolver.findOwners([name])).rejects.toThrow('Malformed owner lookup RPC result')
+      })
     })
 
     it('fails to create a validator because of wrong config', async () => {
@@ -154,10 +204,8 @@ describe('Name Ownership', () => {
         const nameOwnership = await createEnsNameOwnership({
           config,
           ethereumProvider: createHttpProviderMock([
-            [
-              { jsonrpc: '2.0', id: 1, result: '0x000000000000000000000000d76a10326397f3d07fa0d1fa5296933ec2747f18' },
-              { jsonrpc: '2.0', id: 2, result: '0x000000000000000000000000D4416b13d2b3a9aBae7AcD5D6C2BbDBE25686401' }
-            ]
+            [{ jsonrpc: '2.0', id: 1, result: '0x000000000000000000000000D4416b13d2b3a9aBae7AcD5D6C2BbDBE25686401' }],
+            [{ jsonrpc: '2.0', id: 2, result: '0x000000000000000000000000d76a10326397f3d07fa0d1fa5296933ec2747f18' }]
           ]),
           logs
         })

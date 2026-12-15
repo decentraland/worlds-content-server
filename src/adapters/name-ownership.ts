@@ -89,6 +89,21 @@ export function createDummyNameSubgraph(): ISubgraphComponent {
   }
 }
 
+// Registrars signal an expired or unregistered name with a contract revert.
+// Other RPC failures must never be interpreted as proof that a name is unowned.
+function ownerResult(response: { result?: string; error?: { message?: string; code?: number } }): string | undefined {
+  if (response.error) {
+    if (/^execution reverted(?:: The subdomain is not registered)?$/i.test(response.error.message ?? '')) {
+      return undefined
+    }
+    throw new Error(`Owner lookup RPC error ${response.error.code}: ${response.error.message}`)
+  }
+  if (!response.result || !/^0x0{24}[0-9a-f]{40}$/i.test(response.result)) {
+    throw new Error('Malformed owner lookup RPC result')
+  }
+  return /^0x0{64}$/.test(response.result) ? undefined : response.result
+}
+
 export async function createEnsNameOwnership(
   components: Pick<AppComponents, 'config' | 'logs' | 'ethereumProvider'>
 ): Promise<INameOwnership> {
@@ -124,10 +139,8 @@ export async function createEnsNameOwnership(
 
     const result = await sendBatchWithRetry(components.ethereumProvider, batch)
     return result.map((r: any) => {
-      if (!r.result) {
-        return undefined
-      }
-      return contract.ownerOf.unpackOutput(toData(r.result))?.toLowerCase()
+      const word = ownerResult(r)
+      return word ? contract.ownerOf.unpackOutput(toData(word))?.toLowerCase() : undefined
     })
   }
 
@@ -167,16 +180,14 @@ export async function createEnsNameOwnership(
     if (namehashes.length > 0) {
       const fetched = await getOwnerOf(nameWrapper, namehashes)
       for (const [i, _nameHash] of namehashes.entries()) {
-        const owner = fetched[i]
-        if (owner === '0x0000000000000000000000000000000000000000') {
-          result.set(otherNames[i], undefined)
-        } else {
-          result.set(otherNames[i], owner)
-        }
+        result.set(otherNames[i], fetched[i])
       }
     }
 
-    return result
+    // Hash normalized names, but return the keys used by callers and the ownership cache.
+    const requested = new LowerCaseKeysMap()
+    worldNames.forEach((name, index) => requested.set(name, result.get(normalizedNames[index])))
+    return requested
   }
 
   return {
@@ -274,10 +285,8 @@ export async function createOnChainDclNameOwnership(
 
     const result = await sendBatchWithRetry(components.ethereumProvider, batch)
     return result.map((r: any) => {
-      if (!r.result) {
-        return undefined
-      }
-      return registrarContract.getOwnerOf.unpackOutput(toData(r.result))
+      const word = ownerResult(r)
+      return word ? registrarContract.getOwnerOf.unpackOutput(toData(word))?.toLowerCase() : undefined
     })
   }
 
@@ -338,22 +347,19 @@ function sendBatch(provider: HTTPProvider, batch: RPCSendableMessage[]) {
         return
       }
 
-      // JSON-RPC batch responses MAY arrive in any order; align them with the request order by id so
-      // callers can index-match results to their inputs (misordering would silently attribute owners
-      // to the wrong names). Only applied when every request id is answered — a provider that omits
-      // ids (out of spec) keeps the positional order it returned.
-      if (Array.isArray(result)) {
-        const responsesById = new Map(
-          result.filter((entry: any) => entry && entry.id !== undefined).map((entry: any) => [entry.id, entry])
-        )
-        const aligned = (payload as any[]).map((request: any) => responsesById.get(request.id))
-        if (aligned.every((entry) => entry !== undefined)) {
-          resolve(aligned)
-          return
-        }
+      // Never attribute a partial or reordered batch to names by position.
+      const requests = payload as any[]
+      if (!Array.isArray(result) || result.length !== requests.length) {
+        reject(new Error('Incomplete owner lookup RPC batch'))
+        return
       }
-
-      resolve(result)
+      const responsesById = new Map(result.map((entry: any) => [entry?.id, entry]))
+      const aligned = requests.map((request) => responsesById.get(request.id))
+      if (aligned.some((entry) => !entry)) {
+        reject(new Error('Missing owner lookup RPC response'))
+        return
+      }
+      resolve(aligned)
     })
   })
 }

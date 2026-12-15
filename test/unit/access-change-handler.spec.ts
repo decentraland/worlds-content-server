@@ -95,6 +95,17 @@ describe('AccessChangeHandler', () => {
         expect(mockParticipantKicker.kickParticipants).toHaveBeenCalledWith('world', ['0xalice', '0xbob'])
       })
 
+      describe('and the ownership resolver fails after access was saved', () => {
+        beforeEach(() => {
+          mockPermissionsManager.getOwner.mockRejectedValue(new Error('RPC unavailable'))
+        })
+
+        it('should still enforce the access change and let the caller publish the update', async () => {
+          await accessChangeHandler.handleAccessChange('world', previousAccess, newAccess)
+          expect(mockParticipantKicker.kickParticipants).toHaveBeenCalledWith('world', ['0xalice', '0xbob'])
+        })
+      })
+
       describe('and the kick fails', () => {
         beforeEach(() => {
           mockParticipantKicker.kickParticipants.mockRejectedValue(new Error('kick failed'))

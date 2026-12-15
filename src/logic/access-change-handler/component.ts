@@ -1,3 +1,4 @@
+import { errorMessage } from '../utils'
 import { AccessChangeAction, IAccessChangeHandler } from './types'
 import { type AccessSetting, AccessType } from '../access/types'
 import { allowListChanged, secretChanged } from './utils'
@@ -139,7 +140,11 @@ export function createAccessChangeHandler({
 
   async function filterOutPrivilegedUsers(worldName: string, identities: string[]): Promise<string[]> {
     const [owner, permissionRecords] = await Promise.all([
-      permissionsManager.getOwner(worldName),
+      // Access is already persisted. Continue enforcing it even if the owner exemption is unavailable.
+      permissionsManager.getOwner(worldName).catch((error) => {
+        logger.warn('Unable to verify owner during world access change', { worldName, error: errorMessage(error) })
+        return undefined
+      }),
       permissionsManager.getWorldPermissionRecords(worldName)
     ])
 

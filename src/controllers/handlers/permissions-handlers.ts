@@ -1,3 +1,4 @@
+import { errorMessage } from '../../logic/utils'
 import { IHttpServerComponent } from '@dcl/core-commons'
 import { HandlerContextWithPath, IWorldNamePermissionChecker } from '../../types'
 import { DecentralandSignatureContext } from '@dcl/crypto-middleware'
@@ -58,8 +59,10 @@ export async function getPermissionsHandler(
 
   const [worldAccess, owner, summary] = await Promise.all([
     access.getAccessForWorld(worldName),
-    permissionsManager.getOwner(worldName).catch(() => {
-      ctx.components.logs.getLogger('permissions').warn('World ownership lookup failed', { worldName })
+    permissionsManager.getOwner(worldName).catch((error) => {
+      ctx.components.logs
+        .getLogger('permissions')
+        .warn('World ownership lookup failed', { worldName, error: errorMessage(error) })
       return null
     }),
     permissions.getPermissionsSummary(worldName)
