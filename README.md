@@ -187,7 +187,7 @@ For a deployment to be accepted by this server, the wallet deploying must own a 
 
 Use an `RPC_URL` provider that supports JSON-RPC batches and echoes each request ID. The resolver matches replies by ID even if the provider changes their order. Missing or unmatched IDs fail the lookup because a positional match could assign a name to the wrong wallet. If logs report an omitted response ID, check the provider and any RPC proxy for batch support before rollout.
 
-The resolver recognizes the DCL registrar's encoded unregistered-name reason and the ENS registrar's empty revert. Unexpected errors remain retryable. Check logs for `Owner lookup RPC error` and verify the provider preserves revert data if permissions reads return HTTP 503.
+The resolver recognizes the DCL registrar's encoded unregistered-name reason and the ENS registrar's empty revert. If a provider strips the DCL revert reason, the resolver batches a second call to `available(label)` for just the affected names. Only an explicit `true` confirms an unregistered name. A negative or failed check keeps the lookup retryable. Check logs for `Owner lookup RPC error` and verify the provider preserves revert data if permissions reads return HTTP 503.
 
 #### Development-only name ownership bypass
 

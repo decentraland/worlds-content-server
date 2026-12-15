@@ -352,6 +352,48 @@ describe('Name Ownership', () => {
       ).rejects.toThrowError()
     })
 
+    describe('when the provider omits a DCL revert reason', () => {
+      let resolver: Awaited<ReturnType<typeof createOnChainDclNameOwnership>>
+      let responses: unknown[][]
+
+      beforeEach(async () => {
+        responses = [[{ error: { code: -32000, message: 'execution reverted' } }]]
+        resolver = await createOnChainDclNameOwnership({
+          config,
+          logs,
+          ethereumProvider: createHttpProviderMock(responses)
+        })
+      })
+
+      describe('and only one name in a batch is unregistered', () => {
+        beforeEach(() => {
+          responses[0].unshift({ result: '0x0000000000000000000000005de9e77627c79ff6ec787295e4191aeeeea4acab' })
+          responses.push([{ result: '0x' + '1'.padStart(64, '0') }])
+        })
+
+        it('should confirm only the ambiguous name and preserve the other owner', async () => {
+          const owners = await resolver.findOwners(['registered.dcl.eth', 'free.dcl.eth'])
+          expect(owners.get('registered.dcl.eth')).toBe('0x5de9e77627c79ff6ec787295e4191aeeeea4acab')
+          expect(owners.has('free.dcl.eth')).toBe(true)
+          expect(owners.get('free.dcl.eth')).toBeUndefined()
+        })
+      })
+
+      describe.each([
+        { result: '0x' + '0'.repeat(64) },
+        { result: '0x01' },
+        { error: { code: -32005, message: 'Request limit exceeded' } }
+      ])('and availability is unconfirmed by %j', (reply) => {
+        beforeEach(() => {
+          responses.push([reply])
+        })
+
+        it('should keep the lookup retryable', async () => {
+          await expect(resolver.findOwners(['name.dcl.eth'])).rejects.toThrow('could not confirm name availability')
+        })
+      })
+    })
+
     it('when no owner returned from call returns undefined', async () => {
       const nameOwnership = await createOnChainDclNameOwnership({
         config,

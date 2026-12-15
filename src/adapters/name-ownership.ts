@@ -97,12 +97,10 @@ const unregisteredData = '0x08c379a0' + coder.encodeParams(['string'], [unregist
 type OwnerRpcError = { message?: string; code?: number; data?: unknown }
 type Registrar = 'ens' | 'wrapper' | 'dcl'
 
-function isUnregistered(error: OwnerRpcError, registrar: Registrar): boolean {
-  // NameWrapper signals absence with a zero address. Its errors are never proof of absence.
-  if (registrar === 'wrapper') return false
+function revertKind(error: OwnerRpcError): 'unregistered-dcl' | 'reasonless' | undefined {
   const data = typeof error.data === 'string' ? error.data.toLowerCase() : error.data
   if (data !== undefined && data !== null && data !== '0x' && data !== '') {
-    return registrar === 'dcl' && data === unregisteredData
+    return data === unregisteredData ? 'unregistered-dcl' : undefined
   }
 
   const message = error.message?.trim() ?? ''
@@ -110,16 +108,18 @@ function isUnregistered(error: OwnerRpcError, registrar: Registrar): boolean {
     /^(?:execution reverted|vm execution error: revert|vm exception while processing transaction: revert)(?:[: ]+(.+))?$/i.exec(
       message
     )
-  if (registrar === 'dcl') return revert?.[1] === unregisteredSubdomain
-
-  // BaseRegistrar reverts without a reason for expired names. Keep unexpected reasons retryable.
-  if (revert) return !revert[1]
-  return (error.code === 3 && data === '0x') || /^reverted without a reason string$/i.test(message)
+  if (revert?.[1] === unregisteredSubdomain) return 'unregistered-dcl'
+  if (revert) return revert[1] ? undefined : 'reasonless'
+  if ((error.code === 3 && data === '0x') || /^reverted without a reason string$/i.test(message)) return 'reasonless'
+  return undefined
 }
 
 function ownerResult(response: { result?: string; error?: OwnerRpcError }, registrar: Registrar): string | undefined {
   if (response.error) {
-    if (isUnregistered(response.error, registrar)) return undefined
+    const kind = revertKind(response.error)
+    // NameWrapper signals absence with a zero address, never with an error.
+    if (registrar === 'ens' && kind === 'reasonless') return undefined
+    if (registrar === 'dcl' && kind === 'unregistered-dcl') return undefined
     throw new Error(`Owner lookup RPC error ${response.error.code}: ${response.error.message}`)
   }
   if (!response.result || !/^0x0{24}[0-9a-f]{40}$/i.test(response.result)) {
@@ -308,10 +308,28 @@ export async function createOnChainDclNameOwnership(
     )
 
     const result = await sendBatchWithRetry(components.ethereumProvider, batch)
-    return result.map((r: any) => {
-      const word = ownerResult(r, 'dcl')
+    const ambiguous: string[] = []
+    const owners = result.map((response: { error?: OwnerRpcError; result?: string }, index: number) => {
+      if (response.error && revertKind(response.error) === 'reasonless') {
+        ambiguous.push(names[index])
+        return undefined
+      }
+      const word = ownerResult(response, 'dcl')
       return word ? registrarContract.getOwnerOf.unpackOutput(toData(word))?.toLowerCase() : undefined
     })
+
+    // Some providers strip the registrar's revert reason. Only a canonical true from
+    // available(label) confirms that neither the registry nor the token has an owner.
+    if (ambiguous.length > 0) {
+      const checks = await Promise.all(ambiguous.map((name) => registrarContract.available.toRPCMessage(name)))
+      const replies = await sendBatchWithRetry(components.ethereumProvider, checks)
+      for (const reply of replies) {
+        if (reply.error || reply.result !== '0x' + '1'.padStart(64, '0')) {
+          throw new Error('Owner lookup RPC error: DCL registrar could not confirm name availability')
+        }
+      }
+    }
+    return owners
   }
 
   async function findOwners(worldNames: string[]): Promise<ReadonlyMap<string, EthAddress | undefined>> {
