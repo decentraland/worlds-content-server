@@ -2,6 +2,7 @@ import { AppComponents, INameOwnership } from '../types'
 import { EthAddress } from '@dcl/schemas'
 import {
   bytesToHex,
+  coder,
   ContractFactory,
   HTTPProvider,
   RequestManager,
@@ -89,13 +90,36 @@ export function createDummyNameSubgraph(): ISubgraphComponent {
   }
 }
 
-// Registrars signal an expired or unregistered name with a contract revert.
-// Other RPC failures must never be interpreted as proof that a name is unowned.
-function ownerResult(response: { result?: string; error?: { message?: string; code?: number } }): string | undefined {
+// Solidity Error(string) from DCLRegistrar. Providers use different messages for the same revert.
+const unregisteredSubdomain = 'The subdomain is not registered'
+const unregisteredData = '0x08c379a0' + coder.encodeParams(['string'], [unregisteredSubdomain])
+
+type OwnerRpcError = { message?: string; code?: number; data?: unknown }
+type Registrar = 'ens' | 'wrapper' | 'dcl'
+
+function isUnregistered(error: OwnerRpcError, registrar: Registrar): boolean {
+  // NameWrapper signals absence with a zero address. Its errors are never proof of absence.
+  if (registrar === 'wrapper') return false
+  const data = typeof error.data === 'string' ? error.data.toLowerCase() : error.data
+  if (data !== undefined && data !== null && data !== '0x' && data !== '') {
+    return registrar === 'dcl' && data === unregisteredData
+  }
+
+  const message = error.message?.trim() ?? ''
+  const revert =
+    /^(?:execution reverted|vm execution error: revert|vm exception while processing transaction: revert)(?:[: ]+(.+))?$/i.exec(
+      message
+    )
+  if (registrar === 'dcl') return revert?.[1] === unregisteredSubdomain
+
+  // BaseRegistrar reverts without a reason for expired names. Keep unexpected reasons retryable.
+  if (revert) return !revert[1]
+  return (error.code === 3 && data === '0x') || /^reverted without a reason string$/i.test(message)
+}
+
+function ownerResult(response: { result?: string; error?: OwnerRpcError }, registrar: Registrar): string | undefined {
   if (response.error) {
-    if (/^execution reverted(?:: The subdomain is not registered)?$/i.test(response.error.message ?? '')) {
-      return undefined
-    }
+    if (isUnregistered(response.error, registrar)) return undefined
     throw new Error(`Owner lookup RPC error ${response.error.code}: ${response.error.message}`)
   }
   if (!response.result || !/^0x0{24}[0-9a-f]{40}$/i.test(response.result)) {
@@ -139,7 +163,7 @@ export async function createEnsNameOwnership(
 
     const result = await sendBatchWithRetry(components.ethereumProvider, batch)
     return result.map((r: any) => {
-      const word = ownerResult(r)
+      const word = ownerResult(r, contract === nameWrapper ? 'wrapper' : 'ens')
       return word ? contract.ownerOf.unpackOutput(toData(word))?.toLowerCase() : undefined
     })
   }
@@ -285,7 +309,7 @@ export async function createOnChainDclNameOwnership(
 
     const result = await sendBatchWithRetry(components.ethereumProvider, batch)
     return result.map((r: any) => {
-      const word = ownerResult(r)
+      const word = ownerResult(r, 'dcl')
       return word ? registrarContract.getOwnerOf.unpackOutput(toData(word))?.toLowerCase() : undefined
     })
   }
@@ -353,7 +377,11 @@ function sendBatch(provider: HTTPProvider, batch: RPCSendableMessage[]) {
         reject(new Error('Incomplete owner lookup RPC batch'))
         return
       }
-      const responsesById = new Map(result.map((entry: any) => [entry?.id, entry]))
+      if (result.some((entry: any) => entry?.id === undefined || entry.id === null)) {
+        reject(new Error('Owner lookup RPC provider omitted a response id. Check RPC_URL batch support.'))
+        return
+      }
+      const responsesById = new Map(result.map((entry: any) => [entry.id, entry]))
       const aligned = requests.map((request) => responsesById.get(request.id))
       if (aligned.some((entry) => !entry)) {
         reject(new Error('Missing owner lookup RPC response'))

@@ -94,7 +94,8 @@ describe('Name Ownership', () => {
           ethereumProvider: createHttpProviderMock([
             [{ error: { code: -32005, message: 'Request limit exceeded' } }],
             [],
-            [{ result: '0x' }]
+            [{ result: '0x' }],
+            [{ error: { code: 3, message: 'execution reverted', data: '0xdeadbeef' } }]
           ]),
           marketplaceSubGraph: createMockNameSubGraph()
         })
@@ -104,6 +105,47 @@ describe('Name Ownership', () => {
         await expect(resolver.findOwners([name])).rejects.toThrow('Owner lookup RPC error')
         await expect(resolver.findOwners([name])).rejects.toThrow('Incomplete owner lookup RPC batch')
         await expect(resolver.findOwners([name])).rejects.toThrow('Malformed owner lookup RPC result')
+        await expect(resolver.findOwners([name])).rejects.toThrow('Owner lookup RPC error')
+      })
+    })
+
+    describe.each([
+      { code: 3, data: '0x', message: 'EVM reverted' },
+      { code: -32015, message: 'VM execution error: Revert' }
+    ])('when the ENS registrar returns a reasonless revert with code $code', (error) => {
+      let resolver: Awaited<ReturnType<typeof createEnsNameOwnership>>
+
+      beforeEach(async () => {
+        resolver = await createEnsNameOwnership({
+          config: createConfigComponent({ ETH_NETWORK: 'mainnet', ALLOW_ENS_DOMAINS: 'true' }),
+          logs,
+          ethereumProvider: createHttpProviderMock([[{ error }]])
+        })
+      })
+
+      it('should treat the expired name as unowned', async () => {
+        const owners = await resolver.findOwners(['expired.eth'])
+        expect(owners.get('expired.eth')).toBeUndefined()
+      })
+    })
+
+    describe('when a provider omits response IDs', () => {
+      let resolver: Awaited<ReturnType<typeof createOnChainDclNameOwnership>>
+
+      beforeEach(async () => {
+        const provider = createHttpProviderMock()
+        provider.sendAsync = async (_payload, callback) => {
+          callback(null, [{ result: '0x' + '0'.repeat(64) }, { result: '0x' + '0'.repeat(64) }])
+        }
+        resolver = await createOnChainDclNameOwnership({
+          config: createConfigComponent({ ETH_NETWORK: 'mainnet' }),
+          ethereumProvider: provider,
+          logs
+        })
+      })
+
+      it('should report an incompatible provider before assigning any owners', async () => {
+        await expect(resolver.findOwners(['first.dcl.eth', 'second.dcl.eth'])).rejects.toThrow('omitted a response id')
       })
     })
 
@@ -322,7 +364,7 @@ describe('Name Ownership', () => {
               error: {
                 code: 3,
                 data: '0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001f54686520737562646f6d61696e206973206e6f74207265676973746572656400',
-                message: 'execution reverted: The subdomain is not registered'
+                message: 'VM execution error'
               }
             }
           ]
