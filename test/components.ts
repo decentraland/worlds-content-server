@@ -175,9 +175,7 @@ async function initComponents(): Promise<TestComponents> {
   const permissionsManager = await createPermissionsManagerComponent({
     coordinates,
     database,
-    logs,
-    nameOwnership,
-    worldsManager
+    nameOwnership
   })
 
   const snsClient: IPublisherComponent = createSnsClientMock()

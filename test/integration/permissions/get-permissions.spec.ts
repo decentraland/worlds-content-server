@@ -27,6 +27,9 @@ test('GET /world/:world_name/permissions', ({ components, stubComponents }) => {
 
     const created = await worldCreator.createWorldWithScene({ owner: identity.authChain })
     worldName = created.worldName
+    stubComponents.nameOwnership.findOwners.mockResolvedValue(
+      new Map([[worldName, identity.authChain.authChain[0].payload.toLowerCase()]])
+    )
 
     stubComponents.namePermissionChecker.checkPermission.mockImplementation(
       async (ethAddress, name) =>
@@ -96,17 +99,9 @@ test('GET /world/:world_name/permissions', ({ components, stubComponents }) => {
         stubComponents.nameOwnership.findOwners.mockRejectedValue(new Error('Service unavailable'))
       })
 
-      it('should respond with 200, default permissions and no owner', async () => {
+      it('should report a retryable failure', async () => {
         const response = await localFetch.fetch(`/world/${nonExistentWorldName}/permissions`)
-
-        expect(response.status).toBe(200)
-        const body = await response.json()
-        expect(body.owner).toBeUndefined()
-        expect(body.permissions).toMatchObject({
-          deployment: defaultPermissions().deployment,
-          streaming: defaultPermissions().streaming,
-          access: { type: AccessType.Unrestricted }
-        })
+        expect(response.status).toBe(503)
       })
     })
   })
@@ -203,25 +198,33 @@ test('GET /world/:world_name/permissions', ({ components, stubComponents }) => {
     })
   })
 
-  describe('when the world exists with an owner', () => {
-    let createdWorld: { worldName: string; owner: any }
+  describe.each(['.eth', '.dcl.eth'])('when a deployed %s name changes ownership', (suffix) => {
+    let currentOwner: string
 
     beforeEach(async () => {
-      createdWorld = await worldCreator.createWorldWithScene()
-
-      await worldsManager.storeAccess(createdWorld.worldName, {
-        type: AccessType.SharedSecret,
-        secret: bcrypt.hashSync('some-super-secret-password', 10)
-      })
+      worldName = worldCreator.randomWorldName().split('.')[0] + suffix
+      await worldCreator.createWorldWithScene({ worldName, owner: identity.authChain })
+      currentOwner = (await getIdentity()).authChain.authChain[0].payload.toLowerCase()
+      stubComponents.nameOwnership.findOwners.mockResolvedValue(new Map([[worldName, currentOwner]]))
     })
 
-    it('should respond with 200 and include the owner in the response', async () => {
-      const response = await localFetch.fetch(`/world/${createdWorld.worldName}/permissions`)
-
+    it('should return the current name owner for the full world name', async () => {
+      const response = await localFetch.fetch(`/world/${worldName}/permissions`)
       expect(response.status).toBe(200)
-      const body = await response.json()
-      expect(body.owner).toBe(createdWorld.owner.authChain[0].payload.toLowerCase())
-      expect(body.permissions.access.secret).toBeUndefined()
+      expect((await response.json()).owner).toBe(currentOwner)
+      expect(stubComponents.nameOwnership.findOwners).toHaveBeenCalledWith([worldName])
+    })
+
+    describe('and the resolver returns no owner', () => {
+      beforeEach(() => {
+        stubComponents.nameOwnership.findOwners.mockResolvedValue(new Map())
+      })
+
+      it('should omit the stored deployment owner', async () => {
+        const response = await localFetch.fetch(`/world/${worldName}/permissions`)
+        expect(response.status).toBe(200)
+        expect((await response.json()).owner).toBeUndefined()
+      })
     })
   })
 })

@@ -750,7 +750,7 @@ paths:
                     $ref: '#/components/schemas/Permissions'
                   owner:
                     type: string
-                    description: Ethereum address of the world owner
+                    description: Address returned by the name ownership resolver. Omitted when no owner is resolved.
                     example: '0x1234567890123456789012345678901234567890'
                   summary:
                     type: object
@@ -763,6 +763,8 @@ paths:
                           permission: { type: string }
                           world_wide: { type: boolean }
                           parcel_count: { type: integer }
+        '503':
+          description: World ownership is temporarily unavailable
 
   /world/{world_name}/permissions/{permission_name}:
     post:

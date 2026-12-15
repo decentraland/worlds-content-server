@@ -48,16 +48,26 @@ async function checkOwnership(namePermissionChecker: IWorldNamePermissionChecker
 }
 
 export async function getPermissionsHandler(
-  ctx: HandlerContextWithPath<'access' | 'permissions' | 'permissionsManager', '/world/:world_name/permissions'>
+  ctx: HandlerContextWithPath<
+    'access' | 'permissions' | 'permissionsManager' | 'logs',
+    '/world/:world_name/permissions'
+  >
 ): Promise<IHttpServerComponent.IResponse> {
   const { access, permissions, permissionsManager } = ctx.components
   const worldName = ctx.params.world_name
 
   const [worldAccess, owner, summary] = await Promise.all([
     access.getAccessForWorld(worldName),
-    permissionsManager.getOwner(worldName),
+    permissionsManager.getOwner(worldName).catch(() => {
+      ctx.components.logs.getLogger('permissions').warn('World ownership lookup failed', { worldName })
+      return null
+    }),
     permissions.getPermissionsSummary(worldName)
   ])
+
+  if (owner === null) {
+    return { status: 503, body: { error: 'World ownership is temporarily unavailable' } }
+  }
 
   // Extract wallets for deployment and streaming from summary
   const deploymentWallets: string[] = []
