@@ -41,6 +41,50 @@ test('GET /world/:world_name/permissions', ({ components, stubComponents }) => {
     jest.resetAllMocks()
   })
 
+  describe('when Gatekeeper requests a fresh owner', () => {
+    let path: string
+    let headers: Record<string, string>
+    beforeEach(async () => {
+      path = `/internal/world/${worldName}/owner`
+      headers = { Authorization: `Bearer ${await components.config.requireString('COMMS_GATEKEEPER_AUTH_TOKEN')}` }
+    })
+
+    it('should reject an unauthenticated request before resolving ownership', async () => {
+      const response = await localFetch.fetch(path, { method: 'POST' })
+      expect(response.status).toBe(401)
+      expect(stubComponents.nameOwnership.findOwners).not.toHaveBeenCalled()
+    })
+
+    it('should bypass cached ownership and prevent response caching', async () => {
+      const response = await localFetch.fetch(path, { method: 'POST', headers })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect((await response.json()).owner).toBe(identity.authChain.authChain[0].payload.toLowerCase())
+      expect(stubComponents.nameOwnership.findOwners).toHaveBeenCalledWith([worldName], { skipCache: true })
+    })
+
+    describe('and the name is confirmed unowned', () => {
+      beforeEach(() => {
+        stubComponents.nameOwnership.findOwners.mockResolvedValue(new Map([[worldName, undefined]]))
+      })
+      it('should return an explicit null owner', async () => {
+        const response = await localFetch.fetch(path, { method: 'POST', headers })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ owner: null })
+      })
+    })
+
+    describe('and ownership cannot be verified', () => {
+      beforeEach(() => {
+        stubComponents.nameOwnership.findOwners.mockRejectedValue(new Error('lookup unavailable'))
+      })
+      it('should return 503', async () => {
+        const response = await localFetch.fetch(path, { method: 'POST', headers })
+        expect(response.status).toBe(503)
+      })
+    })
+  })
+
   describe('when the world does not exist', () => {
     let nonExistentWorldName: string
 

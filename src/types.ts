@@ -415,11 +415,14 @@ export type Validation = (deployment: DeploymentToValidate) => ValidationResult 
 // ./logic/scene-deployments/types (both imported above for AppComponents).
 
 export type INameOwnership = {
-  findOwners(worldNames: string[]): Promise<ReadonlyMap<string, EthAddress | undefined>>
+  findOwners(
+    worldNames: string[],
+    options?: { skipCache?: boolean }
+  ): Promise<ReadonlyMap<string, EthAddress | undefined>>
 }
 
 export type IWorldNamePermissionChecker = {
-  checkPermission(ethAddress: EthAddress, worldName: string): Promise<boolean>
+  checkPermission(ethAddress: EthAddress, worldName: string, options?: { skipCache?: boolean }): Promise<boolean>
 }
 
 export type INameDenyListChecker = {

@@ -125,7 +125,7 @@ export function createValidateDeploymentPermission(
     }
 
     // Check the address owns the name
-    if (await components.namePermissionChecker.checkPermission(signer, worldSpecifiedName)) {
+    if (await components.namePermissionChecker.checkPermission(signer, worldSpecifiedName, { skipCache: true })) {
       deployment.sceneReplacementAuthorization = { mode: 'unrestricted-owner' }
       return OK
     }

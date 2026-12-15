@@ -723,6 +723,36 @@ paths:
         '404':
           description: Content not found
 
+  /internal/world/{world_name}/owner:
+    post:
+      tags: [Content Server]
+      summary: Resolve world ownership without cached data
+      operationId: worldsContentServer_getFreshOwner
+      security:
+        - GatekeeperBearer: []
+      parameters:
+        - name: world_name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current owner or null for an ownerless name
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [owner]
+                properties:
+                  owner:
+                    type: string
+                    nullable: true
+        '401':
+          description: Missing or invalid service credential
+        '503':
+          description: Ownership could not be verified
+
   /world/{world_name}/permissions:
     get:
       tags:
@@ -1814,6 +1844,9 @@ paths:
 
 components:
   securitySchemes:
+    GatekeeperBearer:
+      type: http
+      scheme: bearer
     SignedFetch:
       type: apiKey
       in: header

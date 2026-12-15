@@ -40,11 +40,27 @@ function removeSecrets(access: AccessSetting): AccessSetting {
 }
 
 async function checkOwnership(namePermissionChecker: IWorldNamePermissionChecker, signer: string, worldName: string) {
-  const hasPermission = await namePermissionChecker.checkPermission(signer, worldName)
+  const hasPermission = await namePermissionChecker.checkPermission(signer, worldName, { skipCache: true })
   if (!hasPermission) {
     throw new NotAuthorizedError(
       `Your wallet does not own "${worldName}", you can not set access control lists for it.`
     )
+  }
+}
+
+export async function getFreshOwnerHandler(
+  ctx: HandlerContextWithPath<'nameOwnership' | 'logs', '/internal/world/:world_name/owner'>
+): Promise<IHttpServerComponent.IResponse> {
+  const worldName = ctx.params.world_name.toLowerCase()
+  const headers = { 'Cache-Control': 'no-store' }
+  try {
+    const owners = await ctx.components.nameOwnership.findOwners([worldName], { skipCache: true })
+    return { status: 200, headers, body: { owner: owners.get(worldName) ?? null } }
+  } catch (error) {
+    ctx.components.logs
+      .getLogger('permissions')
+      .warn('Fresh owner lookup failed', { worldName, error: errorMessage(error) })
+    return { status: 503, headers, body: { error: 'World ownership is temporarily unavailable' } }
   }
 }
 

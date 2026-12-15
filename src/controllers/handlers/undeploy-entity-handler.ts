@@ -13,7 +13,7 @@ export async function undeployEntity({
 
   const identity = verification!.auth
 
-  const isOwner = await namePermissionChecker.checkPermission(identity, params.world_name)
+  const isOwner = await namePermissionChecker.checkPermission(identity, params.world_name, { skipCache: true })
   if (!isOwner) {
     // Only users with world-wide deployment permissions can undeploy a whole world
     const hasWorldWidePermission = await permissions.hasWorldWidePermission(

@@ -249,7 +249,8 @@ test('DeployEntity POST /entities', function ({ components, stubComponents }) {
 
         expect(namePermissionChecker.checkPermission).toHaveBeenCalledWith(
           identity.authChain.authChain[0].payload,
-          worldName
+          worldName,
+          { skipCache: true }
         )
       })
 
@@ -1328,7 +1329,8 @@ test('DeployEntity POST /entities', function ({ components, stubComponents }) {
 
       expect(namePermissionChecker.checkPermission).toHaveBeenCalledWith(
         identity.authChain.authChain[0].payload,
-        worldName
+        worldName,
+        { skipCache: true }
       )
     })
 

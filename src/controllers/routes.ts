@@ -26,6 +26,7 @@ import {
   getAddressesForParcelPermissionHandler,
   getAllowedParcelsForPermissionHandler,
   getPermissionsHandler,
+  getFreshOwnerHandler,
   postPermissionsHandler,
   postPermissionParcelsHandler,
   putPermissionsAccessCommunityHandler,
@@ -253,6 +254,11 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
 
   // Permissions endpoints
   router.get('/world/:world_name/permissions', getPermissionsHandler)
+  router.post(
+    '/internal/world/:world_name/owner',
+    bearerTokenMiddleware(await config.requireString('COMMS_GATEKEEPER_AUTH_TOKEN')),
+    getFreshOwnerHandler
+  )
   router.post(
     '/world/:world_name/permissions/:permission_name',
     permissionsSignedFetchMiddleware,

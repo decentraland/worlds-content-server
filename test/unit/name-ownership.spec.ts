@@ -6,6 +6,7 @@ import { createHttpProviderMock } from '../mocks/http-provider-mock'
 import { createMockNameSubGraph } from '../mocks/name-subgraph-mock'
 import {
   createEnsNameOwnership,
+  createCachingNameOwnership,
   createMarketplaceSubgraphDclNameOwnership,
   createNameOwnership,
   createOnChainDclNameOwnership
@@ -119,13 +120,50 @@ describe('Name Ownership', () => {
         resolver = await createEnsNameOwnership({
           config: createConfigComponent({ ETH_NETWORK: 'mainnet', ALLOW_ENS_DOMAINS: 'true' }),
           logs,
-          ethereumProvider: createHttpProviderMock([[{ error }]])
+          ethereumProvider: createHttpProviderMock([[{ error }], [{ result: '0x' + '1'.padStart(64, '0') }]])
         })
       })
 
       it('should treat the expired name as unowned', async () => {
         const owners = await resolver.findOwners(['expired.eth'])
         expect(owners.get('expired.eth')).toBeUndefined()
+      })
+    })
+
+    describe.each([
+      { result: '0x' + '0'.repeat(64) },
+      { result: '0x01' },
+      { error: { code: -32005, message: 'Rate limited' } }
+    ])('when ENS availability cannot be established with %j', (reply) => {
+      let resolver: Awaited<ReturnType<typeof createEnsNameOwnership>>
+      beforeEach(async () => {
+        resolver = await createEnsNameOwnership({
+          config: createConfigComponent({ ETH_NETWORK: 'mainnet', ALLOW_ENS_DOMAINS: 'true' }),
+          logs,
+          ethereumProvider: createHttpProviderMock([[{ error: { message: 'execution reverted' } }], [reply]])
+        })
+      })
+
+      it('should keep the owner check retryable', async () => {
+        await expect(resolver.findOwners(['name.eth'])).rejects.toThrow('ENS registrar could not confirm')
+      })
+    })
+
+    describe('when ownership changes during the cache lifetime', () => {
+      let resolver: Awaited<ReturnType<typeof createCachingNameOwnership>>
+      beforeEach(async () => {
+        resolver = await createCachingNameOwnership({
+          findOwners: jest
+            .fn()
+            .mockResolvedValueOnce(new Map([['name.eth', 'old']]))
+            .mockResolvedValueOnce(new Map([['name.eth', 'new']]))
+        })
+      })
+
+      it('should bypass the old entry and refresh subsequent reads', async () => {
+        expect((await resolver.findOwners(['name.eth'])).get('name.eth')).toBe('old')
+        expect((await resolver.findOwners(['name.eth'], { skipCache: true })).get('name.eth')).toBe('new')
+        expect((await resolver.findOwners(['name.eth'])).get('name.eth')).toBe('new')
       })
     })
 
@@ -195,7 +233,8 @@ describe('Name Ownership', () => {
         const nameOwnership = await createEnsNameOwnership({
           config,
           ethereumProvider: createHttpProviderMock([
-            [{ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'execution reverted' } }]
+            [{ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'execution reverted' } }],
+            [{ result: '0x' + '1'.padStart(64, '0') }]
           ]),
           logs
         })
@@ -230,7 +269,8 @@ describe('Name Ownership', () => {
         const nameOwnership = await createEnsNameOwnership({
           config,
           ethereumProvider: createHttpProviderMock([
-            [{ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'execution reverted' } }]
+            [{ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'execution reverted' } }],
+            [{ result: '0x' + '1'.padStart(64, '0') }]
           ]),
           logs
         })

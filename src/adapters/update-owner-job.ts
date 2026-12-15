@@ -47,7 +47,23 @@ export async function createUpdateOwnerJob(
       return acc
     }, new Map<string, WorldData>())
 
-    const worldWithOwners = await nameOwnership.findOwners([...recordsByName.keys()])
+    const names = [...recordsByName.keys()]
+    const worldWithOwners = new Map<string, string | undefined>()
+    const batchSize = 50
+    for (let offset = 0; offset < names.length; offset += batchSize) {
+      const batch = names.slice(offset, offset + batchSize)
+      try {
+        const resolved = await nameOwnership.findOwners(batch, { skipCache: true })
+        for (const name of batch) worldWithOwners.set(name, resolved.get(name))
+      } catch (error) {
+        // Missing entries follow the unresolved-owner path below, preserving quota blocks.
+        logger.error('Ownership reconciliation batch failed', {
+          offset,
+          count: batch.length,
+          error: errorMessage(error)
+        })
+      }
+    }
 
     // Step 1
     // Compare the owners of stored vs retrieved from name ownership

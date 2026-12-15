@@ -118,7 +118,6 @@ function ownerResult(response: { result?: string; error?: OwnerRpcError }, regis
   if (response.error) {
     const kind = revertKind(response.error)
     // NameWrapper signals absence with a zero address, never with an error.
-    if (registrar === 'ens' && kind === 'reasonless') return undefined
     if (registrar === 'dcl' && kind === 'unregistered-dcl') return undefined
     throw new Error(`Owner lookup RPC error ${response.error.code}: ${response.error.message}`)
   }
@@ -126,6 +125,27 @@ function ownerResult(response: { result?: string; error?: OwnerRpcError }, regis
     throw new Error('Malformed owner lookup RPC result')
   }
   return /^0x0{64}$/.test(response.result) ? undefined : response.result
+}
+
+const ZERO_WORD = '0x' + '0'.repeat(64)
+const TRUE_WORD = '0x' + '1'.padStart(64, '0')
+
+// Both registrars expose available(). A negative answer (including ENS grace periods)
+// cannot prove absence, so keep ownership-sensitive operations retryable.
+async function confirmAvailability(
+  provider: HTTPProvider,
+  registrar: { available: { toRPCMessage(label: string): Promise<RPCSendableMessage> } },
+  labels: string[],
+  source: 'DCL' | 'ENS'
+): Promise<void> {
+  if (!labels.length) return
+  const checks = await Promise.all(labels.map((label) => registrar.available.toRPCMessage(label)))
+  const replies = await sendBatchWithRetry(provider, checks)
+  for (const reply of replies) {
+    if (reply.error || reply.result !== TRUE_WORD) {
+      throw new Error(`Owner lookup RPC error: ${source} registrar could not confirm name availability`)
+    }
+  }
 }
 
 export async function createEnsNameOwnership(
@@ -162,10 +182,19 @@ export async function createEnsNameOwnership(
     const batch: RPCSendableMessage[] = await Promise.all(names.map((name) => contract.ownerOf.toRPCMessage(name)))
 
     const result = await sendBatchWithRetry(components.ethereumProvider, batch)
-    return result.map((r: any) => {
-      const word = ownerResult(r, contract === nameWrapper ? 'wrapper' : 'ens')
+    const ambiguous: string[] = []
+    const owners = result.map((response: { error?: OwnerRpcError; result?: string }, index: number) => {
+      const wrapped = contract === nameWrapper
+      const reasonless = response.error && revertKind(response.error) === 'reasonless'
+      if (!wrapped && (reasonless || (!response.error && response.result === ZERO_WORD))) {
+        ambiguous.push(names[index])
+        return undefined
+      }
+      const word = ownerResult(response, wrapped ? 'wrapper' : 'ens')
       return word ? contract.ownerOf.unpackOutput(toData(word))?.toLowerCase() : undefined
     })
+    await confirmAvailability(components.ethereumProvider, baseRegistrarImplementation, ambiguous, 'ENS')
+    return owners
   }
 
   async function findOwners(worldNames: string[]): Promise<ReadonlyMap<string, EthAddress | undefined>> {
@@ -318,17 +347,7 @@ export async function createOnChainDclNameOwnership(
       return word ? registrarContract.getOwnerOf.unpackOutput(toData(word))?.toLowerCase() : undefined
     })
 
-    // Some providers strip the registrar's revert reason. Only a canonical true from
-    // available(label) confirms that neither the registry nor the token has an owner.
-    if (ambiguous.length > 0) {
-      const checks = await Promise.all(ambiguous.map((name) => registrarContract.available.toRPCMessage(name)))
-      const replies = await sendBatchWithRetry(components.ethereumProvider, checks)
-      for (const reply of replies) {
-        if (reply.error || reply.result !== '0x' + '1'.padStart(64, '0')) {
-          throw new Error('Owner lookup RPC error: DCL registrar could not confirm name availability')
-        }
-      }
-    }
+    await confirmAvailability(components.ethereumProvider, registrarContract, ambiguous, 'DCL')
     return owners
   }
 
@@ -354,11 +373,15 @@ export async function createCachingNameOwnership(nameOwnership: INameOwnership):
     ttl: 60 * 1000 // cache for 1 minute
   })
 
-  async function findOwners(worldNames: string[]): Promise<ReadonlyMap<string, EthAddress | undefined>> {
+  async function findOwners(
+    worldNames: string[],
+    options?: { skipCache?: boolean }
+  ): Promise<ReadonlyMap<string, EthAddress | undefined>> {
     const result = new LowerCaseKeysMap()
     const needToFetch: string[] = []
     for (const worldName of worldNames) {
       const normalized = worldName.toLowerCase()
+      if (options?.skipCache) cache.delete(normalized)
       if (cache.has(normalized)) {
         result.set(normalized, cache.get(normalized))
       } else {
@@ -527,6 +550,15 @@ const ensContracts: Record<L1Network, { baseRegistrarImplementation: string; nam
 }
 
 const baseRegistrarImplementationAbi = [
+  {
+    constant: true,
+    inputs: [{ internalType: 'uint256', name: 'id', type: 'uint256' }],
+    name: 'available',
+    outputs: [{ internalType: 'bool', name: '', type: 'bool' }],
+    payable: false,
+    stateMutability: 'view',
+    type: 'function'
+  },
   {
     constant: true,
     inputs: [{ internalType: 'uint256', name: 'tokenId', type: 'uint256' }],

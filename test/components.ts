@@ -93,6 +93,7 @@ export const test = createRunner<TestComponents>({
 })
 
 async function initComponents(): Promise<TestComponents> {
+  process.env.COMMS_GATEKEEPER_AUTH_TOKEN ??= 'test-gatekeeper-token'
   const components = await originalInitComponents()
 
   const { logs, database, uploadLimits } = components

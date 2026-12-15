@@ -123,7 +123,9 @@ describe('SettingsComponent', () => {
         const result = await settingsComponent.updateWorldSettings(worldName, signer, input)
 
         expect(result).toEqual(updatedSettings)
-        expect(namePermissionChecker.checkPermission).toHaveBeenCalledWith(signer.toLowerCase(), worldName)
+        expect(namePermissionChecker.checkPermission).toHaveBeenCalledWith(signer.toLowerCase(), worldName, {
+          skipCache: true
+        })
         expect(permissions.hasWorldWidePermission).not.toHaveBeenCalled()
         expect(worldsManager.updateWorldSettings).toHaveBeenCalledWith(worldName, signer.toLowerCase(), {
           spawnCoordinates: '10,20'
@@ -261,7 +263,9 @@ describe('SettingsComponent', () => {
         const result = await settingsComponent.updateWorldSettings(worldName, signer, input)
 
         expect(result).toEqual(updatedSettings)
-        expect(namePermissionChecker.checkPermission).toHaveBeenCalledWith(signer.toLowerCase(), worldName)
+        expect(namePermissionChecker.checkPermission).toHaveBeenCalledWith(signer.toLowerCase(), worldName, {
+          skipCache: true
+        })
         expect(permissions.hasWorldWidePermission).toHaveBeenCalledWith(worldName, 'deployment', signer.toLowerCase())
         const nameCheckOrder = namePermissionChecker.checkPermission.mock.invocationCallOrder[0]
         const worldWideCheckOrder = permissions.hasWorldWidePermission.mock.invocationCallOrder[0]
@@ -349,7 +353,9 @@ describe('SettingsComponent', () => {
       it('should normalize the signer address to lowercase', async () => {
         await settingsComponent.updateWorldSettings(worldName, signer, input)
 
-        expect(namePermissionChecker.checkPermission).toHaveBeenCalledWith(signer.toLowerCase(), worldName)
+        expect(namePermissionChecker.checkPermission).toHaveBeenCalledWith(signer.toLowerCase(), worldName, {
+          skipCache: true
+        })
       })
     })
 

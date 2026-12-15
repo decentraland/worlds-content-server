@@ -35,6 +35,32 @@ describe('UpdateOwnerJob', () => {
     ])
   })
 
+  describe('when a reconciliation batch fails', () => {
+    beforeEach(async () => {
+      const rows = Array.from({ length: 51 }, (_, index) => ({
+        name: 'world' + index + '.dcl.eth',
+        owner: index === 50 ? goodOwner : badOwner,
+        size: '100'
+      }))
+      database = createDatabaseMock([{ rows, rowCount: rows.length }])
+      blocking = createMockBlockingComponent()
+      const nameOwnership = createMockedNameOwnership({
+        findOwners: jest
+          .fn()
+          .mockRejectedValueOnce(new Error('RPC unavailable'))
+          .mockResolvedValueOnce(new Map([['world50.dcl.eth', goodOwner]]))
+      })
+      const job = await createUpdateOwnerJob({ blocking, config, database, logs, nameOwnership })
+      await job.run()
+    })
+
+    it('should protect the failed batch and evaluate later wallets', () => {
+      expect(blocking.blockIfOverQuota).toHaveBeenCalledTimes(1)
+      expect(blocking.blockIfOverQuota).toHaveBeenCalledWith(goodOwner)
+      expect(blocking.collectStaleBlockingRecords).toHaveBeenCalledWith(expect.any(Date), new Set([badOwner]))
+    })
+  })
+
   describe('when one wallet fails while its blocking status is evaluated', () => {
     beforeEach(async () => {
       blocking = createMockBlockingComponent({

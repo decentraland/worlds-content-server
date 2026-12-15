@@ -48,7 +48,7 @@ export async function createSettingsComponent(
   ): Promise<WorldSettings> {
     const normalizedSigner = signer.toLowerCase()
 
-    const isNameOwner = await namePermissionChecker.checkPermission(normalizedSigner, worldName)
+    const isNameOwner = await namePermissionChecker.checkPermission(normalizedSigner, worldName, { skipCache: true })
     const isWorldWideDeployer =
       !isNameOwner && (await permissions.hasWorldWidePermission(worldName, 'deployment', normalizedSigner))
 

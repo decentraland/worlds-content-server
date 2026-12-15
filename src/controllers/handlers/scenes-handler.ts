@@ -97,7 +97,9 @@ export async function undeploySceneHandler(
   validateCoordinate(coordinate)
 
   // Check if user owns the name
-  const hasNamePermission = await ctx.components.namePermissionChecker.checkPermission(signer, world_name)
+  const hasNamePermission = await ctx.components.namePermissionChecker.checkPermission(signer, world_name, {
+    skipCache: true
+  })
   let authorizedEntityIds: string[] | undefined
 
   if (!hasNamePermission) {
