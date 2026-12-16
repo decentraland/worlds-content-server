@@ -415,11 +415,20 @@ export type Validation = (deployment: DeploymentToValidate) => ValidationResult 
 // ./logic/scene-deployments/types (both imported above for AppComponents).
 
 export type INameOwnership = {
-  findOwners(worldNames: string[]): Promise<ReadonlyMap<string, EthAddress | undefined>>
+  /**
+   * Resolves world names to owner addresses. Batch results can be partial.
+   * Check `owners.has(name)` before calling `owners.get(name)`. A missing key means
+   * ownership is unresolved and must be retried or handled as an error. A present
+   * key with an `undefined` value means the resolver found no owner.
+   */
+  findOwners(
+    worldNames: string[],
+    options?: { skipCache?: boolean }
+  ): Promise<ReadonlyMap<string, EthAddress | undefined>>
 }
 
 export type IWorldNamePermissionChecker = {
-  checkPermission(ethAddress: EthAddress, worldName: string): Promise<boolean>
+  checkPermission(ethAddress: EthAddress, worldName: string, options?: { skipCache?: boolean }): Promise<boolean>
 }
 
 export type INameDenyListChecker = {

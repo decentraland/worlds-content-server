@@ -11,7 +11,12 @@ export function createHttpProviderMock(messages: any[] = []): HTTPProvider {
       if (i >= messages.length) {
         throw new Error('No more messages mocked to send')
       }
-      _callback(null, messages[i++] || {})
+      const requests = _payload as RPCMessage[]
+      const responses = messages[i++]
+      _callback(
+        null,
+        responses.map((entry: RPCMessage, index: number) => ({ ...entry, id: requests[index]?.id }))
+      )
     }
   }
 }

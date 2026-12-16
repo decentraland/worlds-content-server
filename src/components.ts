@@ -232,9 +232,7 @@ export async function initComponents(): Promise<AppComponents> {
   const permissionsManager = await createPermissionsManagerComponent({
     coordinates,
     database,
-    logs,
-    nameOwnership,
-    worldsManager
+    nameOwnership
   })
   const permissions = await createPermissionsComponent({
     config,

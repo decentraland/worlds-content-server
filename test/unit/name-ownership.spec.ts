@@ -6,6 +6,7 @@ import { createHttpProviderMock } from '../mocks/http-provider-mock'
 import { createMockNameSubGraph } from '../mocks/name-subgraph-mock'
 import {
   createEnsNameOwnership,
+  createCachingNameOwnership,
   createMarketplaceSubgraphDclNameOwnership,
   createNameOwnership,
   createOnChainDclNameOwnership
@@ -45,16 +46,216 @@ describe('Name Ownership', () => {
         }),
         logs,
         ethereumProvider: createHttpProviderMock([
-          [
-            { jsonrpc: '2.0', id: 1, result: '0x0000000000000000000000005de9e77627c79ff6ec787295e4191aeeeea4acab' },
-            { jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'execution reverted' } }
-          ]
+          [{ jsonrpc: '2.0', id: 1, result: '0x0000000000000000000000005de9e77627c79ff6ec787295e4191aeeeea4acab' }]
         ]),
         marketplaceSubGraph: createMockNameSubGraph()
       })
       const map = await nameOwnership.findOwners(['my-super-name.eth', 'my-super-name.dcl.eth'])
       expect(map.get('my-super-name.eth')).toBeUndefined()
       expect(map.get('my-super-name.dcl.eth')).toBe('0x5de9e77627c79ff6ec787295e4191aeeeea4acab')
+    })
+
+    describe('when ENS normalization changes a mixed-case Unicode label', () => {
+      let resolver: Awaited<ReturnType<typeof createNameOwnership>>
+      let name: string
+
+      beforeEach(async () => {
+        name = 'Cafe\u0301.ETH'
+        resolver = await createNameOwnership({
+          config: createConfigComponent({
+            ETH_NETWORK: 'mainnet',
+            ALLOW_ENS_DOMAINS: 'true',
+            NAME_VALIDATOR: 'ON_CHAIN_DCL_NAME_CHECKER'
+          }),
+          logs,
+          ethereumProvider: createHttpProviderMock([
+            [{ result: '0x0000000000000000000000004cb6118ec2949ad2a06293268072659f4267a012' }]
+          ]),
+          marketplaceSubGraph: createMockNameSubGraph()
+        })
+      })
+
+      it('should preserve the lookup key on fresh and cached reads', async () => {
+        expect((await resolver.findOwners([name])).get(name)).toBe('0x4cb6118ec2949ad2a06293268072659f4267a012')
+        expect((await resolver.findOwners([name])).get(name)).toBe('0x4cb6118ec2949ad2a06293268072659f4267a012')
+      })
+    })
+
+    describe.each(['name.eth', 'name.dcl.eth'])('when the provider fails to resolve %s', (name) => {
+      let resolver: Awaited<ReturnType<typeof createNameOwnership>>
+
+      beforeEach(async () => {
+        resolver = await createNameOwnership({
+          config: createConfigComponent({
+            ETH_NETWORK: 'mainnet',
+            ALLOW_ENS_DOMAINS: 'true',
+            NAME_VALIDATOR: 'ON_CHAIN_DCL_NAME_CHECKER'
+          }),
+          logs,
+          ethereumProvider: createHttpProviderMock([
+            [{ error: { code: -32005, message: 'Request limit exceeded' } }],
+            [],
+            [{ result: '0x' }],
+            [{ error: { code: 3, message: 'execution reverted', data: '0xdeadbeef' } }]
+          ]),
+          marketplaceSubGraph: createMockNameSubGraph()
+        })
+      })
+
+      it('should reject RPC errors, incomplete batches and malformed results without caching them', async () => {
+        await expect(resolver.findOwners([name])).rejects.toThrow('Owner lookup RPC error')
+        await expect(resolver.findOwners([name])).rejects.toThrow('Incomplete owner lookup RPC batch')
+        await expect(resolver.findOwners([name])).rejects.toThrow('Malformed owner lookup RPC result')
+        await expect(resolver.findOwners([name])).rejects.toThrow('Owner lookup RPC error')
+      })
+    })
+
+    describe('when the base registrar cannot return an owner', () => {
+      let resolver: Awaited<ReturnType<typeof createEnsNameOwnership>>
+      let replies: unknown[][]
+      let provider: HTTPProvider
+      beforeEach(async () => {
+        replies = [
+          [{ error: { code: 3, data: '0x', message: 'EVM reverted' } }],
+          [{ result: { number: '0x123', timestamp: '0x1000' } }]
+        ]
+        provider = createHttpProviderMock(replies)
+        jest.spyOn(provider, 'sendAsync')
+        resolver = await createEnsNameOwnership({
+          config: createConfigComponent({ ETH_NETWORK: 'mainnet', ALLOW_ENS_DOMAINS: 'true' }),
+          logs,
+          ethereumProvider: provider
+        })
+      })
+
+      describe.each(['0', 'fff', '1000'])('and the name expiry is 0x%s', (expiry) => {
+        beforeEach(() => {
+          replies.push([{ result: '0x' + expiry.padStart(64, '0') }])
+        })
+
+        it('should return an ownerless entry even during the grace period', async () => {
+          const owners = await resolver.findOwners(['expired.eth'])
+          expect(owners.has('expired.eth')).toBe(true)
+          expect(owners.get('expired.eth')).toBeUndefined()
+          expect(provider.sendAsync).toHaveBeenNthCalledWith(
+            2,
+            [expect.objectContaining({ method: 'eth_getBlockByNumber', params: ['latest', false] })],
+            expect.any(Function)
+          )
+          expect(provider.sendAsync).toHaveBeenNthCalledWith(
+            3,
+            [expect.objectContaining({ method: 'eth_call', params: [expect.any(Object), '0x123'] })],
+            expect.any(Function)
+          )
+        })
+      })
+
+      describe.each([{ result: '0x' + '1001'.padStart(64, '0') }, { result: '0x01' }, { error: { code: -32005 } }])(
+        'and the expiry is unconfirmed by %j',
+        (reply) => {
+          beforeEach(() => {
+            replies.push([reply])
+          })
+          it('should keep the owner check retryable', async () => {
+            await expect(resolver.findOwners(['name.eth'])).rejects.toThrow('ENS registrar could not confirm')
+          })
+        }
+      )
+
+      describe('and the latest block is malformed', () => {
+        beforeEach(() => {
+          replies[1] = [{ result: { number: '0x123' } }]
+        })
+        it('should reject the lookup without using the local clock', async () => {
+          await expect(resolver.findOwners(['name.eth'])).rejects.toThrow('Invalid ENS reference block')
+        })
+      })
+
+      describe('and only one name has an anomalous expiry', () => {
+        beforeEach(() => {
+          replies[0].push(
+            { result: '0x' + '0'.repeat(64) },
+            { result: '0x0000000000000000000000004cb6118ec2949ad2a06293268072659f4267a012' }
+          )
+          replies.push([{ result: '0x' + 'fff'.padStart(64, '0') }, { result: '0x' + '1001'.padStart(64, '0') }])
+        })
+        it('should omit only the unresolved entry and preserve confirmed results', async () => {
+          const owners = await resolver.findOwners(['expired.eth', 'unknown.eth', 'valid.eth'])
+          expect(owners.has('expired.eth')).toBe(true)
+          expect(owners.has('unknown.eth')).toBe(false)
+          expect(owners.get('valid.eth')).toBe('0x4cb6118ec2949ad2a06293268072659f4267a012')
+        })
+      })
+    })
+
+    describe('when an ENS anomaly accompanies a confirmed DCL name', () => {
+      let resolver: Awaited<ReturnType<typeof createNameOwnership>>
+      beforeEach(async () => {
+        resolver = await createNameOwnership({
+          config: createConfigComponent({
+            ETH_NETWORK: 'mainnet',
+            ALLOW_ENS_DOMAINS: 'true',
+            NAME_VALIDATOR: 'DCL_NAME_CHECKER'
+          }),
+          logs,
+          marketplaceSubGraph: createMockNameSubGraph({ Pgood: [{ name: 'good', owner: { id: '0x1' } }] }),
+          ethereumProvider: createHttpProviderMock(
+            Array(3)
+              .fill([
+                [{ result: '0x' + '0'.repeat(64) }],
+                [{ result: { number: '0x123', timestamp: '0x1000' } }],
+                [{ result: '0x' + '1001'.padStart(64, '0') }]
+              ])
+              .flat()
+          )
+        })
+      })
+      it('should preserve fresh and cached owners while an individual check stays retryable', async () => {
+        for (let i = 0; i < 2; i++) {
+          const result = await resolver.findOwners(['good.dcl.eth', 'unknown.eth'])
+          expect(result.get('good.dcl.eth')).toBe('0x1')
+          expect(result.has('unknown.eth')).toBe(false)
+        }
+        await expect(resolver.findOwners(['unknown.eth'])).rejects.toThrow('ENS registrar could not confirm')
+      })
+    })
+
+    describe('when ownership changes during the cache lifetime', () => {
+      let resolver: Awaited<ReturnType<typeof createCachingNameOwnership>>
+      beforeEach(async () => {
+        resolver = await createCachingNameOwnership({
+          findOwners: jest
+            .fn()
+            .mockResolvedValueOnce(new Map([['name.eth', 'old']]))
+            .mockResolvedValueOnce(new Map([['name.eth', 'new']]))
+        })
+      })
+
+      it('should bypass the old entry and refresh subsequent reads', async () => {
+        expect((await resolver.findOwners(['name.eth'])).get('name.eth')).toBe('old')
+        expect((await resolver.findOwners(['name.eth'], { skipCache: true })).get('name.eth')).toBe('new')
+        expect((await resolver.findOwners(['name.eth'])).get('name.eth')).toBe('new')
+      })
+    })
+
+    describe('when a provider omits response IDs', () => {
+      let resolver: Awaited<ReturnType<typeof createOnChainDclNameOwnership>>
+
+      beforeEach(async () => {
+        const provider = createHttpProviderMock()
+        provider.sendAsync = async (_payload, callback) => {
+          callback(null, [{ result: '0x' + '0'.repeat(64) }, { result: '0x' + '0'.repeat(64) }])
+        }
+        resolver = await createOnChainDclNameOwnership({
+          config: createConfigComponent({ ETH_NETWORK: 'mainnet' }),
+          ethereumProvider: provider,
+          logs
+        })
+      })
+
+      it('should report an incompatible provider before assigning any owners', async () => {
+        await expect(resolver.findOwners(['first.dcl.eth', 'second.dcl.eth'])).rejects.toThrow('omitted a response id')
+      })
     })
 
     it('fails to create a validator because of wrong config', async () => {
@@ -103,7 +304,9 @@ describe('Name Ownership', () => {
         const nameOwnership = await createEnsNameOwnership({
           config,
           ethereumProvider: createHttpProviderMock([
-            [{ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'execution reverted' } }]
+            [{ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'execution reverted' } }],
+            [{ result: { number: '0x123', timestamp: '0x1000' } }],
+            [{ result: '0x' + '1'.padStart(64, '0') }]
           ]),
           logs
         })
@@ -138,7 +341,9 @@ describe('Name Ownership', () => {
         const nameOwnership = await createEnsNameOwnership({
           config,
           ethereumProvider: createHttpProviderMock([
-            [{ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'execution reverted' } }]
+            [{ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'execution reverted' } }],
+            [{ result: { number: '0x123', timestamp: '0x1000' } }],
+            [{ result: '0x' + '1'.padStart(64, '0') }]
           ]),
           logs
         })
@@ -154,10 +359,8 @@ describe('Name Ownership', () => {
         const nameOwnership = await createEnsNameOwnership({
           config,
           ethereumProvider: createHttpProviderMock([
-            [
-              { jsonrpc: '2.0', id: 1, result: '0x000000000000000000000000d76a10326397f3d07fa0d1fa5296933ec2747f18' },
-              { jsonrpc: '2.0', id: 2, result: '0x000000000000000000000000D4416b13d2b3a9aBae7AcD5D6C2BbDBE25686401' }
-            ]
+            [{ jsonrpc: '2.0', id: 1, result: '0x000000000000000000000000D4416b13d2b3a9aBae7AcD5D6C2BbDBE25686401' }],
+            [{ jsonrpc: '2.0', id: 2, result: '0x000000000000000000000000d76a10326397f3d07fa0d1fa5296933ec2747f18' }]
           ]),
           logs
         })
@@ -262,6 +465,48 @@ describe('Name Ownership', () => {
       ).rejects.toThrowError()
     })
 
+    describe('when the provider omits a DCL revert reason', () => {
+      let resolver: Awaited<ReturnType<typeof createOnChainDclNameOwnership>>
+      let responses: unknown[][]
+
+      beforeEach(async () => {
+        responses = [[{ error: { code: -32000, message: 'execution reverted' } }]]
+        resolver = await createOnChainDclNameOwnership({
+          config,
+          logs,
+          ethereumProvider: createHttpProviderMock(responses)
+        })
+      })
+
+      describe('and only one name in a batch is unregistered', () => {
+        beforeEach(() => {
+          responses[0].unshift({ result: '0x0000000000000000000000005de9e77627c79ff6ec787295e4191aeeeea4acab' })
+          responses.push([{ result: '0x' + '1'.padStart(64, '0') }])
+        })
+
+        it('should confirm only the ambiguous name and preserve the other owner', async () => {
+          const owners = await resolver.findOwners(['registered.dcl.eth', 'free.dcl.eth'])
+          expect(owners.get('registered.dcl.eth')).toBe('0x5de9e77627c79ff6ec787295e4191aeeeea4acab')
+          expect(owners.has('free.dcl.eth')).toBe(true)
+          expect(owners.get('free.dcl.eth')).toBeUndefined()
+        })
+      })
+
+      describe.each([
+        { result: '0x' + '0'.repeat(64) },
+        { result: '0x01' },
+        { error: { code: -32005, message: 'Request limit exceeded' } }
+      ])('and availability is unconfirmed by %j', (reply) => {
+        beforeEach(() => {
+          responses.push([reply])
+        })
+
+        it('should keep the lookup retryable', async () => {
+          await expect(resolver.findOwners(['name.dcl.eth'])).rejects.toThrow('could not confirm name availability')
+        })
+      })
+    })
+
     it('when no owner returned from call returns undefined', async () => {
       const nameOwnership = await createOnChainDclNameOwnership({
         config,
@@ -274,7 +519,7 @@ describe('Name Ownership', () => {
               error: {
                 code: 3,
                 data: '0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001f54686520737562646f6d61696e206973206e6f74207265676973746572656400',
-                message: 'execution reverted: The subdomain is not registered'
+                message: 'VM execution error'
               }
             }
           ]

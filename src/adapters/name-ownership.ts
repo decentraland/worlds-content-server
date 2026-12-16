@@ -2,6 +2,7 @@ import { AppComponents, INameOwnership } from '../types'
 import { EthAddress } from '@dcl/schemas'
 import {
   bytesToHex,
+  coder,
   ContractFactory,
   HTTPProvider,
   RequestManager,
@@ -34,6 +35,21 @@ async function createDclNameOwnership(
   throw Error(`Invalid nameValidatorStrategy selected: ${nameValidatorStrategy}`)
 }
 
+class UnconfirmedEnsExpiryError extends Error {}
+
+// An unresolved name must never become an explicit "no owner" or discard other confirmed names.
+async function preserveConfirmedNames(
+  lookup: Promise<ReadonlyMap<string, EthAddress | undefined>>,
+  confirmed: ReadonlyMap<string, EthAddress | undefined> | Promise<ReadonlyMap<string, EthAddress | undefined>>
+): Promise<ReadonlyMap<string, EthAddress | undefined>> {
+  try {
+    return await lookup
+  } catch (error) {
+    if (!(error instanceof UnconfirmedEnsExpiryError) || !(await confirmed).size) throw error
+    return new Map()
+  }
+}
+
 export async function createNameOwnership(
   components: Pick<AppComponents, 'config' | 'ethereumProvider' | 'logs' | 'marketplaceSubGraph'>
 ): Promise<INameOwnership> {
@@ -44,12 +60,11 @@ export async function createNameOwnership(
   const dclNameOwnership = await createDclNameOwnership(components)
 
   async function findOwners(worldNames: string[]): Promise<ReadonlyMap<string, EthAddress | undefined>> {
-    const [dclNameOwners, ensNameOwners] = await Promise.all([
-      dclNameOwnership.findOwners(worldNames.filter((worldName) => worldName.endsWith('.dcl.eth'))),
-      ensNameOwnership.findOwners(
-        worldNames.filter((worldName) => worldName.endsWith('.eth') && !worldName.endsWith('.dcl.eth'))
-      )
-    ])
+    const dcl = dclNameOwnership.findOwners(worldNames.filter((worldName) => worldName.endsWith('.dcl.eth')))
+    const ens = ensNameOwnership.findOwners(
+      worldNames.filter((worldName) => worldName.endsWith('.eth') && !worldName.endsWith('.dcl.eth'))
+    )
+    const [dclNameOwners, ensNameOwners] = await Promise.all([dcl, preserveConfirmedNames(ens, dcl)])
 
     const result = new LowerCaseKeysMap()
     for (const [worldName, owner] of dclNameOwners.entries()) {
@@ -89,6 +104,61 @@ export function createDummyNameSubgraph(): ISubgraphComponent {
   }
 }
 
+// Solidity Error(string) from DCLRegistrar. Providers use different messages for the same revert.
+const unregisteredSubdomain = 'The subdomain is not registered'
+const unregisteredData = '0x08c379a0' + coder.encodeParams(['string'], [unregisteredSubdomain])
+
+type OwnerRpcError = { message?: string; code?: number; data?: unknown }
+type Registrar = 'ens' | 'wrapper' | 'dcl'
+
+function revertKind(error: OwnerRpcError): 'unregistered-dcl' | 'reasonless' | undefined {
+  const data = typeof error.data === 'string' ? error.data.toLowerCase() : error.data
+  if (data !== undefined && data !== null && data !== '0x' && data !== '') {
+    return data === unregisteredData ? 'unregistered-dcl' : undefined
+  }
+
+  const message = error.message?.trim() ?? ''
+  const revert =
+    /^(?:execution reverted|vm execution error: revert|vm exception while processing transaction: revert)(?:[: ]+(.+))?$/i.exec(
+      message
+    )
+  if (revert?.[1] === unregisteredSubdomain) return 'unregistered-dcl'
+  if (revert) return revert[1] ? undefined : 'reasonless'
+  if ((error.code === 3 && data === '0x') || /^reverted without a reason string$/i.test(message)) return 'reasonless'
+  return undefined
+}
+
+function ownerResult(response: { result?: string; error?: OwnerRpcError }, registrar: Registrar): string | undefined {
+  if (response.error) {
+    const kind = revertKind(response.error)
+    // NameWrapper signals absence with a zero address, never with an error.
+    if (registrar === 'dcl' && kind === 'unregistered-dcl') return undefined
+    throw new Error(`Owner lookup RPC error ${response.error.code}: ${response.error.message}`)
+  }
+  if (!response.result || !/^0x0{24}[0-9a-f]{40}$/i.test(response.result)) {
+    throw new Error('Malformed owner lookup RPC result')
+  }
+  return /^0x0{64}$/.test(response.result) ? undefined : response.result
+}
+
+const ZERO_WORD = '0x' + '0'.repeat(64)
+const TRUE_WORD = '0x' + '1'.padStart(64, '0')
+
+async function confirmDclAvailability(
+  provider: HTTPProvider,
+  registrar: { available: { toRPCMessage(label: string): Promise<RPCSendableMessage> } },
+  labels: string[]
+): Promise<void> {
+  if (!labels.length) return
+  const checks = await Promise.all(labels.map((label) => registrar.available.toRPCMessage(label)))
+  const replies = await sendBatchWithRetry(provider, checks)
+  for (const reply of replies) {
+    if (reply.error || reply.result !== TRUE_WORD) {
+      throw new Error(`Owner lookup RPC error: DCL registrar could not confirm name availability`)
+    }
+  }
+}
+
 export async function createEnsNameOwnership(
   components: Pick<AppComponents, 'config' | 'logs' | 'ethereumProvider'>
 ): Promise<INameOwnership> {
@@ -119,16 +189,68 @@ export async function createEnsNameOwnership(
     return '0x' + bytesToHex(keccak256(input))
   }
 
-  async function getOwnerOf(contract: { ownerOf: any }, names: string[]): Promise<(EthAddress | undefined)[]> {
-    const batch: RPCSendableMessage[] = await Promise.all(names.map((name) => contract.ownerOf.toRPCMessage(name)))
-
-    const result = await sendBatchWithRetry(components.ethereumProvider, batch)
-    return result.map((r: any) => {
-      if (!r.result) {
-        return undefined
+  // ownerOf stops working at expiry, whereas available stays false throughout the grace period.
+  // Pin expiry reads to the block whose timestamp we compare them with.
+  async function expiredLabels(labels: string[]): Promise<Set<string>> {
+    const [block] = await sendBatchWithRetry(components.ethereumProvider, [
+      { method: 'eth_getBlockByNumber', params: ['latest', false] }
+    ])
+    const { number, timestamp } = block.result ?? {}
+    const quantity = /^0x(?:0|[1-9a-f][0-9a-f]*)$/i
+    if (
+      block.error ||
+      typeof number !== 'string' ||
+      !quantity.test(number) ||
+      typeof timestamp !== 'string' ||
+      !quantity.test(timestamp)
+    ) {
+      throw new Error('Invalid ENS reference block')
+    }
+    const checks = await Promise.all(
+      labels.map(async (label) => {
+        const call = await baseRegistrarImplementation.nameExpires.toRPCMessage(label)
+        return { method: call.method, params: [call.params[0], number] }
+      })
+    )
+    const replies = await sendBatchWithRetry(components.ethereumProvider, checks)
+    const expired = new Set<string>()
+    for (const [index, reply] of replies.entries()) {
+      if (
+        !reply.error &&
+        typeof reply.result === 'string' &&
+        /^0x[0-9a-f]{64}$/i.test(reply.result) &&
+        BigInt(reply.result) <= BigInt(timestamp)
+      ) {
+        expired.add(labels[index])
       }
-      return contract.ownerOf.unpackOutput(toData(r.result))?.toLowerCase()
-    })
+    }
+    return expired
+  }
+
+  async function getOwnerOf(contract: { ownerOf: any }, names: string[]): Promise<Map<string, EthAddress | undefined>> {
+    const batch: RPCSendableMessage[] = await Promise.all(names.map((name) => contract.ownerOf.toRPCMessage(name)))
+    const result = await sendBatchWithRetry(components.ethereumProvider, batch)
+    const ambiguous: string[] = []
+    const owners = new Map<string, EthAddress | undefined>()
+    for (const [index, response] of result.entries()) {
+      const wrapped = contract === nameWrapper
+      const reasonless = response.error && revertKind(response.error) === 'reasonless'
+      if (!wrapped && (reasonless || (!response.error && response.result === ZERO_WORD))) {
+        ambiguous.push(names[index])
+        continue
+      }
+      const word = ownerResult(response, wrapped ? 'wrapper' : 'ens')
+      owners.set(names[index], word ? contract.ownerOf.unpackOutput(toData(word))?.toLowerCase() : undefined)
+    }
+    if (ambiguous.length) {
+      try {
+        for (const label of await expiredLabels(ambiguous)) owners.set(label, undefined)
+      } catch (error) {
+        if (!owners.size) throw error
+        logger.warn('ENS expiry lookup failed for part of a batch', { count: ambiguous.length })
+      }
+    }
+    return owners
   }
 
   async function findOwners(worldNames: string[]): Promise<ReadonlyMap<string, EthAddress | undefined>> {
@@ -151,8 +273,9 @@ export async function createEnsNameOwnership(
     const labelNames = twoLevelNames.map((world) => world.split('.')[0]).map((labels) => getLabelHash(labels))
     if (labelNames.length > 0) {
       const fetched = await getOwnerOf(baseRegistrarImplementation, labelNames)
-      for (const [i, _labelName] of labelNames.entries()) {
-        const owner = fetched[i]
+      for (const [i, label] of labelNames.entries()) {
+        if (!fetched.has(label)) continue
+        const owner = fetched.get(label)
         if (!owner || owner !== ensContracts[ethNetwork].nameWrapper.toLowerCase()) {
           // The owner is not the NameWrapper contract, so return the owner
           result.set(twoLevelNames[i], owner)
@@ -166,17 +289,24 @@ export async function createEnsNameOwnership(
     const namehashes = otherNames.map((world) => namehash.hash(world))
     if (namehashes.length > 0) {
       const fetched = await getOwnerOf(nameWrapper, namehashes)
-      for (const [i, _nameHash] of namehashes.entries()) {
-        const owner = fetched[i]
-        if (owner === '0x0000000000000000000000000000000000000000') {
-          result.set(otherNames[i], undefined)
-        } else {
-          result.set(otherNames[i], owner)
-        }
+      for (const [i, hash] of namehashes.entries()) {
+        result.set(otherNames[i], fetched.get(hash))
       }
     }
 
-    return result
+    // Hash normalized names, but return the keys used by callers and the ownership cache.
+    const requested = new LowerCaseKeysMap()
+    // An absent key is unresolved. An explicit undefined is a confirmed absence of ownership.
+    worldNames.forEach((name, index) => {
+      const normalized = normalizedNames[index]
+      if (result.has(normalized)) requested.set(name, result.get(normalized))
+    })
+    if (worldNames.length && !requested.size)
+      throw new UnconfirmedEnsExpiryError('ENS registrar could not confirm expiry')
+    if (normalizedNames.some((name) => !result.has(name))) {
+      logger.warn('Skipping unconfirmed ENS names in ownership batch')
+    }
+    return requested
   }
 
   return {
@@ -273,12 +403,18 @@ export async function createOnChainDclNameOwnership(
     )
 
     const result = await sendBatchWithRetry(components.ethereumProvider, batch)
-    return result.map((r: any) => {
-      if (!r.result) {
+    const ambiguous: string[] = []
+    const owners = result.map((response: { error?: OwnerRpcError; result?: string }, index: number) => {
+      if (response.error && revertKind(response.error) === 'reasonless') {
+        ambiguous.push(names[index])
         return undefined
       }
-      return registrarContract.getOwnerOf.unpackOutput(toData(r.result))
+      const word = ownerResult(response, 'dcl')
+      return word ? registrarContract.getOwnerOf.unpackOutput(toData(word))?.toLowerCase() : undefined
     })
+
+    await confirmDclAvailability(components.ethereumProvider, registrarContract, ambiguous)
+    return owners
   }
 
   async function findOwners(worldNames: string[]): Promise<ReadonlyMap<string, EthAddress | undefined>> {
@@ -303,11 +439,15 @@ export async function createCachingNameOwnership(nameOwnership: INameOwnership):
     ttl: 60 * 1000 // cache for 1 minute
   })
 
-  async function findOwners(worldNames: string[]): Promise<ReadonlyMap<string, EthAddress | undefined>> {
+  async function findOwners(
+    worldNames: string[],
+    options?: { skipCache?: boolean }
+  ): Promise<ReadonlyMap<string, EthAddress | undefined>> {
     const result = new LowerCaseKeysMap()
     const needToFetch: string[] = []
     for (const worldName of worldNames) {
       const normalized = worldName.toLowerCase()
+      if (options?.skipCache) cache.delete(normalized)
       if (cache.has(normalized)) {
         result.set(normalized, cache.get(normalized))
       } else {
@@ -315,7 +455,7 @@ export async function createCachingNameOwnership(nameOwnership: INameOwnership):
       }
     }
     if (needToFetch.length > 0) {
-      const fetched = await nameOwnership.findOwners(needToFetch)
+      const fetched = await preserveConfirmedNames(nameOwnership.findOwners(needToFetch), result)
       for (const [worldName, owner] of fetched.entries()) {
         result.set(worldName, owner)
         cache.set(worldName, owner)
@@ -338,22 +478,23 @@ function sendBatch(provider: HTTPProvider, batch: RPCSendableMessage[]) {
         return
       }
 
-      // JSON-RPC batch responses MAY arrive in any order; align them with the request order by id so
-      // callers can index-match results to their inputs (misordering would silently attribute owners
-      // to the wrong names). Only applied when every request id is answered — a provider that omits
-      // ids (out of spec) keeps the positional order it returned.
-      if (Array.isArray(result)) {
-        const responsesById = new Map(
-          result.filter((entry: any) => entry && entry.id !== undefined).map((entry: any) => [entry.id, entry])
-        )
-        const aligned = (payload as any[]).map((request: any) => responsesById.get(request.id))
-        if (aligned.every((entry) => entry !== undefined)) {
-          resolve(aligned)
-          return
-        }
+      // Never attribute a partial or reordered batch to names by position.
+      const requests = payload as any[]
+      if (!Array.isArray(result) || result.length !== requests.length) {
+        reject(new Error('Incomplete owner lookup RPC batch'))
+        return
       }
-
-      resolve(result)
+      if (result.some((entry: any) => entry?.id === undefined || entry.id === null)) {
+        reject(new Error('Owner lookup RPC provider omitted a response id. Check RPC_URL batch support.'))
+        return
+      }
+      const responsesById = new Map(result.map((entry: any) => [entry.id, entry]))
+      const aligned = requests.map((request) => responsesById.get(request.id))
+      if (aligned.some((entry) => !entry)) {
+        reject(new Error('Missing owner lookup RPC response'))
+        return
+      }
+      resolve(aligned)
     })
   })
 }
@@ -475,6 +616,15 @@ const ensContracts: Record<L1Network, { baseRegistrarImplementation: string; nam
 }
 
 const baseRegistrarImplementationAbi = [
+  {
+    constant: true,
+    inputs: [{ internalType: 'uint256', name: 'id', type: 'uint256' }],
+    name: 'nameExpires',
+    outputs: [{ internalType: 'uint256', name: '', type: 'uint256' }],
+    payable: false,
+    stateMutability: 'view',
+    type: 'function'
+  },
   {
     constant: true,
     inputs: [{ internalType: 'uint256', name: 'tokenId', type: 'uint256' }],

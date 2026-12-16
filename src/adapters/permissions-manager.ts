@@ -6,29 +6,12 @@ import SQL from 'sql-template-strings'
 export async function createPermissionsManagerComponent({
   coordinates,
   database,
-  logs,
-  nameOwnership,
-  worldsManager
-}: Pick<
-  AppComponents,
-  'coordinates' | 'database' | 'logs' | 'nameOwnership' | 'worldsManager'
->): Promise<IPermissionsManager> {
-  const logger = logs.getLogger('permissions-manager')
-
+  nameOwnership
+}: Pick<AppComponents, 'coordinates' | 'database' | 'nameOwnership'>): Promise<IPermissionsManager> {
   async function getOwner(worldName: string): Promise<EthAddress | undefined> {
-    const metadata = await worldsManager.getMetadataForWorld(worldName)
-
-    if (metadata?.owner) {
-      return metadata.owner
-    }
-
-    try {
-      const owners = await nameOwnership.findOwners([worldName])
-      return owners.get(worldName)
-    } catch (error: any) {
-      logger.warn(`Failed to resolve owner for world ${worldName} via nameOwnership: ${error.message}`)
-      return undefined
-    }
+    // Deployment metadata can predate a transfer. Use the same resolver as permission writes.
+    const owners = await nameOwnership.findOwners([worldName])
+    return owners.get(worldName)
   }
 
   /**

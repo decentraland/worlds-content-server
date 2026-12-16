@@ -134,7 +134,9 @@ The service uses environment variables for configuration. Copy the example file 
 cp .env.default .env
 ```
 
-See `.env.default` for available configuration options.
+See `.env.default` for available configuration options. Set `COMMS_GATEKEEPER_AUTH_TOKEN` at runtime to the shared service credential. Local development requires a private test value, including when using `development.env.example`. Never use production credentials in local fixtures.
+
+Gatekeeper calls `POST /internal/world/:world_name/owner` with bearer authentication for sensitive operations. A successful response contains a fresh owner address or an explicit null when the resolver reports no owner. An unavailable resolver returns HTTP 503. Deploy this endpoint before enabling the Gatekeeper client.
 
 ### Running the Service
 
@@ -183,12 +185,19 @@ docker run --name wcs -p 3000:3000 \
 
 For a deployment to be accepted by this server, the wallet deploying must own a DCL name. The scene must specify the name of the world in `scene.json`, and that DCL name must be owned by the wallet signing the deployment.
 
+### Ownership RPC compatibility
+
+Use an `RPC_URL` provider that supports JSON-RPC batches and echoes each request ID. The resolver matches replies by ID even if the provider changes their order. Missing or unmatched IDs fail the lookup because a positional match could assign a name to the wrong wallet. If logs report an omitted response ID, check the provider and any RPC proxy for batch support before rollout.
+
+The resolver recognizes the DCL registrar's encoded unregistered-name reason and the ENS registrar's empty revert. For an empty revert or zero ENS owner, the resolver checks `nameExpires` against the timestamp of the same Ethereum block. Expired names have no owner throughout the grace period. Unconfirmed names are omitted from partial batch results and single-name checks return HTTP 503. If a provider strips the DCL revert reason, the resolver batches a second call to `available(label)` for just the affected names. Only an explicit `true` confirms an unregistered name. A negative or failed check keeps the lookup retryable. Check logs for `Owner lookup RPC error` and verify the provider preserves revert data if permissions reads return HTTP 503.
+
 #### Development-only name ownership bypass
 
 Private development and test fixtures can explicitly bypass the DCL/ENS name ownership check for scene deployments:
 
 ```bash
 cp development.env.example .env
+export COMMS_GATEKEEPER_AUTH_TOKEN="$(openssl rand -hex 32)"
 yarn dev
 ```
 

@@ -1,3 +1,4 @@
+import { errorMessage } from '../../logic/utils'
 import { IHttpServerComponent } from '@dcl/core-commons'
 import { HandlerContextWithPath, IWorldNamePermissionChecker } from '../../types'
 import { DecentralandSignatureContext } from '@dcl/crypto-middleware'
@@ -39,7 +40,7 @@ function removeSecrets(access: AccessSetting): AccessSetting {
 }
 
 async function checkOwnership(namePermissionChecker: IWorldNamePermissionChecker, signer: string, worldName: string) {
-  const hasPermission = await namePermissionChecker.checkPermission(signer, worldName)
+  const hasPermission = await namePermissionChecker.checkPermission(signer, worldName, { skipCache: true })
   if (!hasPermission) {
     throw new NotAuthorizedError(
       `Your wallet does not own "${worldName}", you can not set access control lists for it.`
@@ -47,17 +48,45 @@ async function checkOwnership(namePermissionChecker: IWorldNamePermissionChecker
   }
 }
 
+export async function getFreshOwnerHandler(
+  ctx: HandlerContextWithPath<'nameOwnership' | 'logs', '/internal/world/:world_name/owner'>
+): Promise<IHttpServerComponent.IResponse> {
+  const worldName = ctx.params.world_name.toLowerCase()
+  const headers = { 'Cache-Control': 'no-store' }
+  try {
+    const owners = await ctx.components.nameOwnership.findOwners([worldName], { skipCache: true })
+    return { status: 200, headers, body: { owner: owners.get(worldName) ?? null } }
+  } catch (error) {
+    ctx.components.logs
+      .getLogger('permissions')
+      .warn('Fresh owner lookup failed', { worldName, error: errorMessage(error) })
+    return { status: 503, headers, body: { error: 'World ownership is temporarily unavailable' } }
+  }
+}
+
 export async function getPermissionsHandler(
-  ctx: HandlerContextWithPath<'access' | 'permissions' | 'permissionsManager', '/world/:world_name/permissions'>
+  ctx: HandlerContextWithPath<
+    'access' | 'permissions' | 'permissionsManager' | 'logs',
+    '/world/:world_name/permissions'
+  >
 ): Promise<IHttpServerComponent.IResponse> {
   const { access, permissions, permissionsManager } = ctx.components
   const worldName = ctx.params.world_name
 
   const [worldAccess, owner, summary] = await Promise.all([
     access.getAccessForWorld(worldName),
-    permissionsManager.getOwner(worldName),
+    permissionsManager.getOwner(worldName).catch((error) => {
+      ctx.components.logs
+        .getLogger('permissions')
+        .warn('World ownership lookup failed', { worldName, error: errorMessage(error) })
+      return null
+    }),
     permissions.getPermissionsSummary(worldName)
   ])
+
+  if (owner === null) {
+    return { status: 503, body: { error: 'World ownership is temporarily unavailable' } }
+  }
 
   // Extract wallets for deployment and streaming from summary
   const deploymentWallets: string[] = []
