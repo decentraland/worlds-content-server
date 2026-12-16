@@ -434,6 +434,9 @@ export async function createOnChainDclNameOwnership(
 }
 
 export async function createCachingNameOwnership(nameOwnership: INameOwnership): Promise<INameOwnership> {
+  // Only active loads need a generation. A superseded load can return to its caller
+  // but must never replace (or undo invalidation of) a newer lookup.
+  const latestLoad = new Map<string, symbol>()
   const cache = new LRUCache<string, EthAddress>({
     max: 100,
     ttl: 60 * 1000 // cache for 1 minute
@@ -455,10 +458,19 @@ export async function createCachingNameOwnership(nameOwnership: INameOwnership):
       }
     }
     if (needToFetch.length > 0) {
-      const fetched = await preserveConfirmedNames(nameOwnership.findOwners(needToFetch), result)
-      for (const [worldName, owner] of fetched.entries()) {
-        result.set(worldName, owner)
-        cache.set(worldName, owner)
+      const generation = Symbol()
+      for (const name of needToFetch) latestLoad.set(name, generation)
+      try {
+        const fetched = await preserveConfirmedNames(nameOwnership.findOwners(needToFetch), result)
+        for (const [worldName, owner] of fetched.entries()) {
+          const key = worldName.toLowerCase()
+          result.set(key, owner)
+          if (latestLoad.get(key) === generation) cache.set(key, owner)
+        }
+      } finally {
+        for (const name of needToFetch) {
+          if (latestLoad.get(name) === generation) latestLoad.delete(name)
+        }
       }
     }
     return result

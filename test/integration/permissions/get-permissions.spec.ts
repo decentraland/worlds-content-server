@@ -150,6 +150,29 @@ test('GET /world/:world_name/permissions', ({ components, stubComponents }) => {
     })
   })
 
+  describe('when a caller requests stored permissions without ownership', () => {
+    beforeEach(async () => {
+      await worldsManager.storeAccess(worldName, { type: AccessType.SharedSecret, secret: 'private' })
+      stubComponents.nameOwnership.findOwners.mockClear().mockRejectedValue(new Error('offline'))
+    })
+
+    it.each(['0', 'invalid', '', 'false&include_owner=true'])('should reject include_owner=%s', async (flag) => {
+      const response = await localFetch.fetch(`/world/${worldName}/permissions?include_owner=${flag}`)
+      expect(response.status).toBe(400)
+      expect(stubComponents.nameOwnership.findOwners).not.toHaveBeenCalled()
+    })
+
+    it.each(['false', 'False'])('should omit the owner and secret with include_owner=%s', async (flag) => {
+      const response = await localFetch.fetch(`/world/${worldName}/permissions?include_owner=${flag}`)
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.owner_included).toBe(false)
+      expect(body).not.toHaveProperty('owner')
+      expect(body.permissions.access).toEqual({ type: AccessType.SharedSecret })
+      expect(stubComponents.nameOwnership.findOwners).not.toHaveBeenCalled()
+    })
+  })
+
   describe('when the world exists with access settings', () => {
     beforeEach(async () => {
       await worldsManager.storeAccess(worldName, {

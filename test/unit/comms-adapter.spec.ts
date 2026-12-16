@@ -99,7 +99,7 @@ describe('comms-adapter', function () {
                   users: 147,
                   rooms: 2,
                   details: [
-                    { roomName: 'world-sheficlub.dcl.eth', count: 71 },
+                    { roomName: 'world-scene-room-my-world.eth', count: 71 },
                     {
                       roomName:
                         'world-scene-room-sheficlub.dcl.eth-bafkreieivzadtylq2pug33h2eabvsvkamjtjxk3tqex3wumerjzqeqa7yu',
@@ -119,7 +119,7 @@ describe('comms-adapter', function () {
         })
 
         it('should exclude scene rooms from the details', () => {
-          expect(status.details).toEqual([{ worldName: 'sheficlub.dcl.eth', users: 71 }])
+          expect(status.details).toEqual([{ worldName: 'scene-room-my-world.eth', users: 71 }])
         })
 
         it('should return the correct rooms count', () => {
@@ -375,7 +375,7 @@ describe('comms-adapter', function () {
           const logs = await createLogComponent({ config })
           const livekitClient = createMockLivekitClient({
             listRoomsWithParticipantCounts: jest.fn().mockResolvedValue([
-              { name: 'world-sheficlub.dcl.eth', numParticipants: 71 },
+              { name: 'world-scene-room-my-world.eth', numParticipants: 71 },
               {
                 name: 'world-scene-room-sheficlub.dcl.eth-bafkreieivzadtylq2pug33h2eabvsvkamjtjxk3tqex3wumerjzqeqa7yu',
                 numParticipants: 76
@@ -390,7 +390,7 @@ describe('comms-adapter', function () {
         })
 
         it('should exclude scene rooms from the details', () => {
-          expect(status.details).toEqual([{ worldName: 'sheficlub.dcl.eth', users: 71 }])
+          expect(status.details).toEqual([{ worldName: 'scene-room-my-world.eth', users: 71 }])
         })
 
         it('should return the correct rooms count', () => {

@@ -1,6 +1,6 @@
 import { AppComponents, IPeersRegistry } from '../types'
 
-const DCL_ETH_SUFFIX = '.dcl.eth'
+import { parseWorldRoom } from './world-room'
 
 export async function createPeersRegistry({ config }: Pick<AppComponents, 'config'>): Promise<IPeersRegistry> {
   const commsRoomPrefix = await config.requireString('COMMS_ROOM_PREFIX')
@@ -11,36 +11,8 @@ export async function createPeersRegistry({ config }: Pick<AppComponents, 'confi
   // Track which specific rooms (comms + scene) each peer is in
   const peerToRooms = new Map<string, Set<string>>()
 
-  /**
-   * Extracts the base world name from a LiveKit room name.
-   *
-   * Room formats (from comms-adapter):
-   *   Comms room: {COMMS_PREFIX}{worldName}
-   *   Scene room: {SCENE_PREFIX}{worldName}-{sceneId}
-   *
-   * Scene prefix is checked first — it is a superset of the comms prefix.
-   * For scene rooms the trailing "-{sceneId}" is discarded by locating the
-   * ".dcl.eth" boundary in the stripped result.
-   *
-   * @param roomName - raw LiveKit room name (e.g. "comms-name.dcl.eth")
-   * @returns base world name (e.g. "name.dcl.eth")
-   */
   function extractWorldName(roomName: string): string {
-    let stripped: string
-    if (roomName.startsWith(sceneRoomPrefix)) {
-      stripped = roomName.substring(sceneRoomPrefix.length)
-    } else if (roomName.startsWith(commsRoomPrefix)) {
-      stripped = roomName.substring(commsRoomPrefix.length)
-    } else {
-      stripped = roomName
-    }
-
-    const idx = stripped.indexOf(DCL_ETH_SUFFIX)
-    if (idx !== -1) {
-      return stripped.substring(0, idx + DCL_ETH_SUFFIX.length).toLowerCase()
-    }
-
-    return stripped.toLowerCase()
+    return (parseWorldRoom(roomName, commsRoomPrefix, sceneRoomPrefix)?.worldName ?? roomName).toLowerCase()
   }
 
   function addToIndex(identity: string, world: string): void {

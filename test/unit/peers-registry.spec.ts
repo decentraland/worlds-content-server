@@ -15,6 +15,20 @@ describe('PeersRegistry', () => {
     peersRegistry = await createPeersRegistry({ config })
   })
 
+  describe.each([
+    ['world-scene-room-my-world.eth', 'scene-room-my-world.eth'],
+    ['world-scene-room-scene-room-my-world.eth-bafkscene', 'scene-room-my-world.eth'],
+    ['world-scene-room-another-world.dcl.eth-bafkscene', 'another-world.dcl.eth']
+  ])('when a peer joins %s', (room, world) => {
+    beforeEach(() => {
+      peersRegistry.onPeerConnected('0xalice', room)
+    })
+
+    it('should associate the peer with the complete world name', () => {
+      expect(peersRegistry.getPeerWorld('0xalice')).toBe(world)
+    })
+  })
+
   describe('when a peer connects', () => {
     it('should track the peer in the world extracted from the comms room', () => {
       peersRegistry.onPeerConnected('0xalice', 'world-name.dcl.eth')
