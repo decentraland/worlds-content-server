@@ -761,6 +761,12 @@ paths:
       description: Retrieve the permissions configuration for a world
       operationId: worldsContentServer_getPermissions
       parameters:
+        - name: include_owner
+          in: query
+          description: Set to false to read stored permissions without querying ownership. An omitted owner in this mode conveys no ownership information.
+          schema:
+            type: boolean
+            default: true
         - name: world_name
           in: path
           required: true
@@ -778,6 +784,9 @@ paths:
                 properties:
                   permissions:
                     $ref: '#/components/schemas/Permissions'
+                  owner_included:
+                    type: boolean
+                    description: False only when the caller requested a permission-only response.
                   owner:
                     type: string
                     description: Address returned by the name ownership resolver. Omitted when no owner is resolved.

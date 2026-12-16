@@ -73,14 +73,17 @@ export async function getPermissionsHandler(
   const { access, permissions, permissionsManager } = ctx.components
   const worldName = ctx.params.world_name
 
+  const includeOwner = ctx.url.searchParams.get('include_owner') !== 'false'
   const [worldAccess, owner, summary] = await Promise.all([
     access.getAccessForWorld(worldName),
-    permissionsManager.getOwner(worldName).catch((error) => {
-      ctx.components.logs
-        .getLogger('permissions')
-        .warn('World ownership lookup failed', { worldName, error: errorMessage(error) })
-      return null
-    }),
+    includeOwner
+      ? permissionsManager.getOwner(worldName).catch((error) => {
+          ctx.components.logs
+            .getLogger('permissions')
+            .warn('World ownership lookup failed', { worldName, error: errorMessage(error) })
+          return null
+        })
+      : undefined,
     permissions.getPermissionsSummary(worldName)
   ])
 
@@ -129,7 +132,7 @@ export async function getPermissionsHandler(
         },
         access: accessWithoutSecrets
       },
-      owner,
+      ...(includeOwner ? { owner } : { owner_included: false }),
       summary: transformedSummary
     }
   }

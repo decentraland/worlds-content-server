@@ -1,3 +1,4 @@
+import { parseWorldRoom } from './world-room'
 import { AppComponents, CommsStatus, ICommsAdapter, LivekitClient, WorldStatus } from '../types'
 import { EthAddress } from '@dcl/schemas'
 import { TrackSource, VideoGrant } from 'livekit-server-sdk'
@@ -55,17 +56,12 @@ function createWsRoomAdapter(
         })
         .then((response) => response.json())
         .then((res: any): CommsStatus => {
-          const details: WorldStatus[] = res.details
-            .filter(
-              (room: any) =>
-                room.roomName.startsWith(worldRoomPrefix) &&
-                !room.roomName.startsWith(sceneRoomPrefix) &&
-                room.count > 0
-            )
-            .map((room: { roomName: string; count: number }): WorldStatus => {
-              const { roomName, count } = room
-              return { worldName: roomName.substring(worldRoomPrefix.length), users: count }
-            })
+          const details: WorldStatus[] = res.details.flatMap((room: { roomName: string; count: number }) => {
+            const parsed = parseWorldRoom(room.roomName, worldRoomPrefix, sceneRoomPrefix)
+            return parsed && !parsed.sceneId && room.count > 0
+              ? [{ worldName: parsed.worldName, users: room.count }]
+              : []
+          })
           return {
             adapterType: 'ws-room',
             statusUrl,
@@ -146,13 +142,12 @@ function createLiveKitAdapter(
         const roomsWithCounts = await livekitClient.listRoomsWithParticipantCounts({
           namePrefix: worldRoomPrefix
         })
-        const roomsWithUsers: WorldStatus[] = roomsWithCounts
-          .filter((room) => !room.name.startsWith(sceneRoomPrefix))
-          .map((room) => ({
-            worldName: room.name.substring(worldRoomPrefix.length),
-            users: room.numParticipants
-          }))
-          .filter((room) => room.users > 0)
+        const roomsWithUsers: WorldStatus[] = roomsWithCounts.flatMap((room) => {
+          const parsed = parseWorldRoom(room.name, worldRoomPrefix, sceneRoomPrefix)
+          return parsed && !parsed.sceneId && room.numParticipants > 0
+            ? [{ worldName: parsed.worldName, users: room.numParticipants }]
+            : []
+        })
 
         return {
           adapterType: 'livekit',

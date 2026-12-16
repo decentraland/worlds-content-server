@@ -220,6 +220,58 @@ describe('Name Ownership', () => {
       })
     })
 
+    describe('when an earlier batch finishes after a fresh lookup', () => {
+      let resolver: Awaited<ReturnType<typeof createCachingNameOwnership>>
+      let finish: (value: Map<string, string>) => void
+      let batch: Promise<ReadonlyMap<string, string | undefined>>
+      let lookup: jest.Mock
+
+      beforeEach(async () => {
+        lookup = jest.fn().mockReturnValueOnce(
+          new Promise<Map<string, string>>((resolve) => {
+            finish = resolve
+          })
+        )
+        resolver = await createCachingNameOwnership({ findOwners: lookup })
+        batch = resolver.findOwners(['one.eth', 'two.eth'])
+      })
+
+      describe('and the newer lookup succeeds', () => {
+        beforeEach(async () => {
+          lookup.mockResolvedValueOnce(new Map([['one.eth', 'new']]))
+          await resolver.findOwners(['ONE.ETH'], { skipCache: true })
+          finish(
+            new Map([
+              ['one.eth', 'old'],
+              ['two.eth', 'other']
+            ])
+          )
+          await batch
+        })
+
+        it('should cache only the latest result for each name', async () => {
+          expect([...(await resolver.findOwners(['one.eth', 'two.eth']))]).toEqual([
+            ['one.eth', 'new'],
+            ['two.eth', 'other']
+          ])
+          expect(lookup).toHaveBeenCalledTimes(2)
+        })
+      })
+
+      describe('and the newer lookup fails', () => {
+        beforeEach(async () => {
+          lookup.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(new Map([['one.eth', 'retry']]))
+          await expect(resolver.findOwners(['one.eth'], { skipCache: true })).rejects.toThrow('offline')
+          finish(new Map([['one.eth', 'old']]))
+          await batch
+        })
+
+        it('should leave the invalidated name uncached', async () => {
+          expect((await resolver.findOwners(['one.eth'])).get('one.eth')).toBe('retry')
+        })
+      })
+    })
+
     describe('when ownership changes during the cache lifetime', () => {
       let resolver: Awaited<ReturnType<typeof createCachingNameOwnership>>
       beforeEach(async () => {

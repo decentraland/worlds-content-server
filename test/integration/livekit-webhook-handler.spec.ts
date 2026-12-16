@@ -8,6 +8,8 @@ test('LivekitWebhookHandler', function ({ components, stubComponents }) {
     const { config } = stubComponents
 
     const requireStringValues: Record<string, string> = {
+      COMMS_ROOM_PREFIX: 'test-',
+      SCENE_ROOM_PREFIX: 'test-scene-room-',
       LIVEKIT_API_KEY: 'test_api_key',
       LIVEKIT_API_SECRET: 'test_api_secret'
     }
@@ -73,7 +75,7 @@ test('LivekitWebhookHandler', function ({ components, stubComponents }) {
     })
   })
 
-  it('should skip event when room name does not end with .dcl.eth', async () => {
+  it('should skip an unrelated room', async () => {
     const event = {
       event: 'participant_joined',
       room: { name: 'invalid-room' },
@@ -100,6 +102,38 @@ test('LivekitWebhookHandler', function ({ components, stubComponents }) {
     expect(r.status).toBe(200)
     expect(await r.json()).toEqual({
       message: 'Skipping event'
+    })
+  })
+
+  describe('when a participant joins a world scene', () => {
+    beforeEach(async () => {
+      await makeWebhookRequest({
+        event: 'participant_joined',
+        room: { name: 'test-scene-room-my-world.eth-bafkscene' },
+        participant: { identity: 'scene-user' }
+      })
+    })
+
+    it('should register the room without publishing a second world join', () => {
+      expect(components.peersRegistry.onPeerConnected).toHaveBeenCalledWith(
+        'scene-user',
+        'test-scene-room-my-world.eth-bafkscene'
+      )
+      expect(components.nats.publish).not.toHaveBeenCalledWith('peer.scene-user.world.join')
+    })
+  })
+
+  describe('when the ENS world name overlaps the scene prefix', () => {
+    beforeEach(async () => {
+      await makeWebhookRequest({
+        event: 'participant_joined',
+        room: { name: 'test-scene-room-my-world.eth' },
+        participant: { identity: 'world-user' }
+      })
+    })
+
+    it('should publish a world join', () => {
+      expect(components.nats.publish).toHaveBeenCalledWith('peer.world-user.world.join')
     })
   })
 
