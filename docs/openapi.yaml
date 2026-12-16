@@ -763,7 +763,7 @@ paths:
       parameters:
         - name: include_owner
           in: query
-          description: Set to false to read stored permissions without querying ownership. An omitted owner in this mode conveys no ownership information.
+          description: Accepts true or false (case-insensitive). Set to false to read stored permissions without querying ownership. An omitted owner in this mode conveys no ownership information.
           schema:
             type: boolean
             default: true
@@ -786,7 +786,7 @@ paths:
                     $ref: '#/components/schemas/Permissions'
                   owner_included:
                     type: boolean
-                    description: False only when the caller requested a permission-only response.
+                    description: Present only when include_owner=false. Its value is always false.
                   owner:
                     type: string
                     description: Address returned by the name ownership resolver. Omitted when no owner is resolved.
@@ -802,6 +802,8 @@ paths:
                           permission: { type: string }
                           world_wide: { type: boolean }
                           parcel_count: { type: integer }
+        '400':
+          description: Invalid or repeated include_owner parameter
         '503':
           description: World ownership is temporarily unavailable
 

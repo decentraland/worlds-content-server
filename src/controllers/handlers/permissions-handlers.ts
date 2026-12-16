@@ -73,7 +73,12 @@ export async function getPermissionsHandler(
   const { access, permissions, permissionsManager } = ctx.components
   const worldName = ctx.params.world_name
 
-  const includeOwner = ctx.url.searchParams.get('include_owner') !== 'false'
+  const ownerFlags = ctx.url.searchParams.getAll('include_owner')
+  const flag = ownerFlags[0]?.toLowerCase()
+  if (ownerFlags.length > 1 || (flag !== undefined && flag !== 'true' && flag !== 'false')) {
+    throw new InvalidRequestError('include_owner must be true or false')
+  }
+  const includeOwner = flag !== 'false'
   const [worldAccess, owner, summary] = await Promise.all([
     access.getAccessForWorld(worldName),
     includeOwner

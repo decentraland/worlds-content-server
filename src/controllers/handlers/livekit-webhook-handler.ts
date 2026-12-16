@@ -54,7 +54,7 @@ export async function livekitWebhookHandler(
     await config.requireString('COMMS_ROOM_PREFIX'),
     await config.requireString('SCENE_ROOM_PREFIX')
   )
-  if (!isValidEvent(event) || !parsed?.worldName.endsWith('.eth')) {
+  if (!isValidEvent(event) || !parsed?.worldName.endsWith('.eth') || !EthAddress.validate(participant.identity)) {
     logger.debug('Skipping event', { event, roomName: room.name })
     return {
       status: 200,
@@ -68,8 +68,12 @@ export async function livekitWebhookHandler(
   peerRegistryHandlerByEvent[event](identity, room.name)
   const isConnected = peersRegistry.getPeerWorld(identity) !== undefined
 
-  // Wallet presence spans all rooms. Keep scene-only service identities off the presence topics.
-  const publish = EthAddress.validate(identity) ? wasConnected !== isConnected : !parsed.sceneId
+  // A restart or another replica may have handled the join. Forward unmatched comms
+  // exits, but never infer a world exit from an unknown scene transition.
+  const publish =
+    event === WebhookEventName.ParticipantJoined
+      ? !wasConnected && isConnected
+      : !isConnected && (wasConnected || !parsed.sceneId)
   if (publish) {
     logger.debug(`Publishing event ${event} for participant ${identity} in room ${room.name}`)
     nats.publish(`peer.${identity}.world.${TOPIC_SUFFIX_BY_EVENT[event]}`)

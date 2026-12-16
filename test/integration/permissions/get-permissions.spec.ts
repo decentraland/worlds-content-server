@@ -156,8 +156,14 @@ test('GET /world/:world_name/permissions', ({ components, stubComponents }) => {
       stubComponents.nameOwnership.findOwners.mockClear().mockRejectedValue(new Error('offline'))
     })
 
-    it('should omit the owner and secret without consulting the ownership provider', async () => {
-      const response = await localFetch.fetch(`/world/${worldName}/permissions?include_owner=false`)
+    it.each(['0', 'invalid', '', 'false&include_owner=true'])('should reject include_owner=%s', async (flag) => {
+      const response = await localFetch.fetch(`/world/${worldName}/permissions?include_owner=${flag}`)
+      expect(response.status).toBe(400)
+      expect(stubComponents.nameOwnership.findOwners).not.toHaveBeenCalled()
+    })
+
+    it.each(['false', 'False'])('should omit the owner and secret with include_owner=%s', async (flag) => {
+      const response = await localFetch.fetch(`/world/${worldName}/permissions?include_owner=${flag}`)
       expect(response.status).toBe(200)
       const body = await response.json()
       expect(body.owner_included).toBe(false)
