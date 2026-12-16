@@ -1,3 +1,4 @@
+import { createPeersRegistry } from '../../src/adapters/peers-registry'
 import { test } from '../components'
 import { WebhookReceiver } from 'livekit-server-sdk'
 
@@ -102,6 +103,52 @@ test('LivekitWebhookHandler', function ({ components, stubComponents }) {
     expect(r.status).toBe(200)
     expect(await r.json()).toEqual({
       message: 'Skipping event'
+    })
+  })
+
+  describe('when a wallet is connected to multiple rooms', () => {
+    const identity = '0x1234567890123456789012345678901234567890'
+    const comms = 'test-my-world.eth'
+    const scene = 'test-scene-room-my-world.eth-bafkscene'
+
+    async function notify(event: string, name: string) {
+      const response = await makeWebhookRequest({ event, room: { name }, participant: { identity } })
+      expect(response.status).toBe(200)
+    }
+
+    beforeEach(async () => {
+      const registry = await createPeersRegistry({ config: stubComponents.config })
+      stubComponents.peersRegistry.getPeerWorld.mockImplementation(registry.getPeerWorld)
+      stubComponents.peersRegistry.onPeerConnected.mockImplementation(registry.onPeerConnected)
+      stubComponents.peersRegistry.onPeerDisconnected.mockImplementation(registry.onPeerDisconnected)
+      stubComponents.nats.publish.mockClear()
+    })
+
+    afterEach(() => {
+      stubComponents.peersRegistry.getPeerWorld.mockReset()
+      stubComponents.peersRegistry.onPeerConnected.mockReset()
+      stubComponents.peersRegistry.onPeerDisconnected.mockReset()
+      stubComponents.nats.publish.mockClear()
+    })
+
+    it.each([
+      [comms, scene],
+      [scene, comms]
+    ])('should publish only first join and last leave when joining %s first', async (first, second) => {
+      await notify('participant_joined', first)
+      await notify('participant_joined', second)
+      await notify('participant_joined', second)
+      await notify('participant_left', first)
+      expect(components.peersRegistry.getPeerWorld(identity)).toBe('my-world.eth')
+      expect(stubComponents.nats.publish.mock.calls).toEqual([[`peer.${identity}.world.join`]])
+
+      await notify('participant_left', second)
+      await notify('participant_left', second)
+      expect(components.peersRegistry.getPeerWorld(identity)).toBeUndefined()
+      expect(stubComponents.nats.publish.mock.calls).toEqual([
+        [`peer.${identity}.world.join`],
+        [`peer.${identity}.world.leave`]
+      ])
     })
   })
 

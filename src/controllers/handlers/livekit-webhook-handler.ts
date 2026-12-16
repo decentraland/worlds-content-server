@@ -1,3 +1,4 @@
+import { EthAddress } from '@dcl/schemas'
 import { parseWorldRoom } from '../../adapters/world-room'
 import { DecentralandSignatureContext } from '@dcl/crypto-middleware'
 import { HandlerContextWithPath } from '../../types'
@@ -63,14 +64,16 @@ export async function livekitWebhookHandler(
 
   const { identity } = participant
 
-  // Track all rooms, but a scene transition is not a world join or leave.
-  if (!parsed.sceneId) {
+  const wasConnected = peersRegistry.getPeerWorld(identity) !== undefined
+  peerRegistryHandlerByEvent[event](identity, room.name)
+  const isConnected = peersRegistry.getPeerWorld(identity) !== undefined
+
+  // Wallet presence spans all rooms. Keep scene-only service identities off the presence topics.
+  const publish = EthAddress.validate(identity) ? wasConnected !== isConnected : !parsed.sceneId
+  if (publish) {
     logger.debug(`Publishing event ${event} for participant ${identity} in room ${room.name}`)
     nats.publish(`peer.${identity}.world.${TOPIC_SUFFIX_BY_EVENT[event]}`)
   }
-
-  const peerRegistryHandler = peerRegistryHandlerByEvent[event]
-  peerRegistryHandler(identity, room.name)
 
   return {
     status: 200,
