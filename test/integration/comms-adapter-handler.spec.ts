@@ -95,8 +95,34 @@ test('comms adapter handler /get-comms-adapter/:roomId', function ({ components,
         })
 
         expect(response.status).toBe(status)
-        expect(await response.json()).toMatchObject({ error: expect.stringContaining(message) })
+        expect(await response.json()).toEqual({
+          error: status === 503 ? 'Service Unavailable' : 'Not Authorized',
+          message: expect.stringContaining(message)
+        })
         expect(issueCredentials).not.toHaveBeenCalled()
+      })
+    })
+  })
+
+  describe('when a platform-banned wallet requests an unknown world', () => {
+    let missingWorld: string
+
+    beforeEach(() => {
+      missingWorld = components.worldCreator.randomWorldName()
+      stubComponents.bans.isPlayerBanned.mockResolvedValueOnce(true)
+    })
+
+    it('should return the moderation refusal before checking world validity', async () => {
+      const response = await localFetch.fetch(`/get-comms-adapter/world-${missingWorld}`, {
+        method: 'POST',
+        identity,
+        metadata: EXPLORER_METADATA
+      })
+
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({
+        error: 'Not Authorized',
+        message: expect.stringContaining('platform-banned')
       })
     })
   })

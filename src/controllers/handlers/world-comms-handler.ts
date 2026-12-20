@@ -102,6 +102,9 @@ export async function handleCommsHandshake(
       error instanceof UserBannedFromWorldError ||
       error instanceof UserPlatformBannedError
     ) {
+      if (legacy) {
+        throw new NotAuthorizedError(error.message)
+      }
       return {
         status: 401,
         body: { error: error.message }
@@ -114,7 +117,7 @@ export async function handleCommsHandshake(
     } else if (error instanceof WorldAtCapacityError) {
       return {
         status: 503,
-        body: { error: error.message }
+        body: legacy ? { error: 'Service Unavailable', message: error.message } : { error: error.message }
       }
     } else if (error instanceof RateLimitedError) {
       return {
