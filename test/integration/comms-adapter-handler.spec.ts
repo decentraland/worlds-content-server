@@ -4,6 +4,7 @@ import { getAuthHeaders, getIdentity, Identity } from '../utils'
 import { IAuthenticatedFetchComponent } from '../components/local-auth-fetch'
 import { IWorldsManager } from '../../src/types'
 import { AccessType } from '../../src/logic/access'
+import { DEFAULT_MAX_USERS_PER_WORLD } from '../../src/logic/comms'
 import bcrypt from 'bcrypt'
 
 const EXPLORER_METADATA = {
@@ -59,6 +60,44 @@ test('comms adapter handler /get-comms-adapter/:roomId', function ({ components,
     expect(r.status).toEqual(200)
     expect(await r.json()).toEqual({
       fixedAdapter: `ws-room:ws-room-service.decentraland.org/rooms/world-${worldName}`
+    })
+  })
+
+  describe('when requesting admission to a world room', () => {
+    let issueCredentials: jest.SpyInstance
+
+    beforeEach(() => {
+      issueCredentials = jest.spyOn(components.commsAdapter, 'getWorldRoomConnectionString')
+    })
+
+    describe.each([
+      ['the wallet is platform-banned', 401, 'platform-banned'],
+      ['the wallet is denylisted', 401, 'deny-listed'],
+      ['the world is full', 503, 'maximum capacity']
+    ] as const)('and %s', (condition, status, message) => {
+      beforeEach(() => {
+        if (condition === 'the wallet is platform-banned') {
+          stubComponents.bans.isPlayerBanned.mockResolvedValueOnce(true)
+        } else if (condition === 'the wallet is denylisted') {
+          stubComponents.denyList.isDenylisted.mockResolvedValueOnce(true)
+        } else {
+          jest
+            .spyOn(components.commsAdapter, 'getWorldRoomParticipantCount')
+            .mockResolvedValueOnce(DEFAULT_MAX_USERS_PER_WORLD)
+        }
+      })
+
+      it('should reject the request without issuing credentials', async () => {
+        const response = await localFetch.fetch(`/get-comms-adapter/world-${worldName}`, {
+          method: 'POST',
+          identity,
+          metadata: EXPLORER_METADATA
+        })
+
+        expect(response.status).toBe(status)
+        expect(await response.json()).toMatchObject({ error: expect.stringContaining(message) })
+        expect(issueCredentials).not.toHaveBeenCalled()
+      })
     })
   })
 
