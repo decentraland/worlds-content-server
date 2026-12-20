@@ -1800,7 +1800,11 @@ paths:
       tags:
         - Content Server
       summary: /get-comms-adapter/{roomId}
-      description: Retrieve communication adapter connection string for a room. Requires signed fetch (auth metadata may include secret for access). Returns fixedAdapter.
+      description: |
+        Retrieve a World room connection string using a signed Explorer handshake.
+        Authentication metadata may include the World shared secret. Platform bans
+        and wallet denylisting take precedence over World validity, so a banned
+        or denylisted wallet receives 401 even for an unknown World.
       operationId: worldsContentServer_getCommsAdapter
       security:
         - SignedFetch: []
@@ -1822,14 +1826,40 @@ paths:
                   fixedAdapter:
                     type: string
                     description: Connection string for the comms adapter
+        '400':
+          description: Invalid room prefix or missing or invalid Explorer handshake metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
-          description: Unauthorized
+          description: Platform ban, denylisted wallet or denied World access
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: World not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too many shared-secret attempts
+          headers:
+            Retry-After:
+              description: Seconds before retrying
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+        '503':
+          description: World at capacity
           content:
             application/json:
               schema:
