@@ -49,6 +49,7 @@ import { getWorldsHandler } from './handlers/worlds-handler'
 import { reprocessABSchema } from './schemas/reprocess-ab-schemas'
 import { getWorldScenesSchema } from './schemas/scenes-query-schemas'
 import { worldCommsHandler } from './handlers/world-comms-handler'
+import { rejectExplorerHandshakeIntent } from './reject-handshake-intent'
 
 /**
  * Runs a handler under the shared content lock; a client disconnect stops waiting for the lock.
@@ -262,6 +263,7 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
   router.post(
     '/world/:world_name/permissions/:permission_name',
     permissionsSignedFetchMiddleware,
+    rejectExplorerHandshakeIntent(),
     postPermissionsHandler
   )
 
@@ -275,6 +277,7 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
   router.post(
     '/world/:world_name/permissions/:permission_name/address/:address/parcels',
     signedFetchMiddleware,
+    rejectExplorerHandshakeIntent(),
     schemaValidator.withSchemaValidatorMiddleware(permissionParcelsSchema),
     postPermissionParcelsHandler
   )
