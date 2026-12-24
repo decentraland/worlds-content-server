@@ -198,7 +198,7 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
     })
   )
   // Undeploy the whole world
-  router.delete('/entities/:world_name', signedFetchMiddleware, undeployEntity)
+  router.delete('/entities/:world_name', signedFetchMiddleware, rejectExplorerHandshakeIntent(), undeployEntity)
   router.get('/available-content', availableContentHandler)
 
   // Multi-scene management
@@ -209,7 +209,12 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
     getScenesHandler
   )
   // Undeploy a scene
-  router.delete('/world/:world_name/scenes/:coordinate', signedFetchMiddleware, undeploySceneHandler)
+  router.delete(
+    '/world/:world_name/scenes/:coordinate',
+    signedFetchMiddleware,
+    rejectExplorerHandshakeIntent(),
+    undeploySceneHandler
+  )
 
   // World settings
   router.get('/world/:world_name/settings', getWorldSettingsHandler)
@@ -222,6 +227,7 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
       maxRequestBytes: MAX_WORLD_SETTINGS_UPLOAD_SIZE_IN_BYTES
     }),
     signedFetchMiddleware,
+    rejectExplorerHandshakeIntent(),
     multipartParserWrapper(withSharedContentLock(globalContext.components.contentLocks, updateWorldSettingsHandler), {
       inFlightUploadBudget,
       maxSizeInBytes: MAX_WORLD_SETTINGS_UPLOAD_SIZE_IN_BYTES,
@@ -285,6 +291,7 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
   router.delete(
     '/world/:world_name/permissions/:permission_name/address/:address/parcels',
     signedFetchMiddleware,
+    rejectExplorerHandshakeIntent(),
     schemaValidator.withSchemaValidatorMiddleware(permissionParcelsSchema),
     deletePermissionParcelsHandler
   )
@@ -301,11 +308,13 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
   router.put(
     '/world/:world_name/permissions/access/communities/:communityId',
     signedFetchMiddleware,
+    rejectExplorerHandshakeIntent(),
     putPermissionsAccessCommunityHandler
   )
   router.delete(
     '/world/:world_name/permissions/access/communities/:communityId',
     signedFetchMiddleware,
+    rejectExplorerHandshakeIntent(),
     deletePermissionsAccessCommunityHandler
   )
 
@@ -313,6 +322,7 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
   router.put(
     '/world/:world_name/permissions/:permission_name/:address',
     signedFetchMiddleware,
+    rejectExplorerHandshakeIntent(),
     putPermissionsAddressHandler
   )
 
@@ -320,6 +330,7 @@ export async function setupRouter(globalContext: GlobalContext): Promise<Router<
   router.delete(
     '/world/:world_name/permissions/:permission_name/:address',
     signedFetchMiddleware,
+    rejectExplorerHandshakeIntent(),
     deletePermissionsAddressHandler
   )
 

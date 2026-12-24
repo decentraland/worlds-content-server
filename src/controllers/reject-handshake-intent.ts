@@ -19,7 +19,13 @@ const intentIsNotCommsHandshake = rejectCanonicalField('intent', EXPLORER_COMMS_
  * bound the metadata into `verification.authMetadata` — this refuses that one ambient intent, so a
  * handshake signature can only ever authorize a comms handshake. Legitimate callers of these routes
  * (the builder, creator-hub and the CLI) send their own intent or none, never the comms handshake,
- * so they are unaffected. Scoped to the POST permission routes it guards.
+ * so they are unaffected.
+ *
+ * Placed on every privileged write route — the world and scene undeploys, the world-settings
+ * update, and the permission mutations — regardless of HTTP method. The payload binds method and
+ * path, so a replay can reach any method the explorer can be made to sign; guarding only POST would
+ * leave the signed PUT and DELETE routes resting on the client never signing those. The GET read
+ * routes and the comms routes, which legitimately carry the handshake, keep their own instances.
  *
  * @returns Middleware to place immediately after the signed-fetch middleware on a protected route.
  */
