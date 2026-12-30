@@ -224,6 +224,35 @@ describe('deployEntity', () => {
     })
   })
 
+  describe.each(['regular', 'partial'])('when a %s deployment includes an ephemeral login', (mode) => {
+    let context: DeployContext
+
+    beforeEach(() => {
+      context = createContext(entityId, {})
+      if (mode === 'partial') context.formData.fields.partial = makeField('true')
+      context.formData.fields['authChain[1][payload]'] = makeField('test login')
+      context.formData.fields['authChain[1][signature]'] = makeField('test signature')
+      defaultSignatureSpy.mockResolvedValue({ ok: false, message: 'unsigned fixture' })
+    })
+
+    it.each(['ECDSA_SCOPED_EPHEMERAL', 'ECDSA_EIP_1654_SCOPED_EPHEMERAL'])(
+      'should reject unsupported %s before checking the signature',
+      async (type) => {
+        context.formData.fields['authChain[1][type]'] = makeField(type)
+
+        await expect(deployEntity(context)).rejects.toBeInstanceOf(InvalidRequestError)
+        expect(defaultSignatureSpy).not.toHaveBeenCalled()
+      }
+    )
+
+    it('should still send a full login for signature verification', async () => {
+      context.formData.fields['authChain[1][type]'] = makeField('ECDSA_EPHEMERAL')
+
+      await expect(deployEntity(context)).rejects.toThrow('unsigned fixture')
+      expect(defaultSignatureSpy).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('when a regular deployment is not validly signed', () => {
     let validateSignatureSpy: jest.SpyInstance
     let withRead: jest.Mock
